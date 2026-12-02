@@ -96,8 +96,10 @@ function patrolTokens(s) {
   return [...s.active, ...Array.from({ length: PATROL_TOKENS - s.active.length }, (_, i) => `falso${i + 1}`)];
 }
 
-function patrolSlots(s) { // posizioni ammesse per le pattuglie in questa notte
-  return G.CROSSINGS; // regola della casa: le pattuglie vanno su qualsiasi incrocio
+// Prima notte: i 7 incroci col bordo giallo. Dalla seconda: le ultime posizioni dei poliziotti
+// (obbligatorie) più gli incroci gialli per i gettoni restanti.
+function patrolSlots(s) {
+  return s.night > 1 ? [...new Set([...s.active.map(c => s.police[c]), ...G.YELLOW])] : G.YELLOW;
 }
 
 // ---------- fasi ----------
@@ -247,7 +249,7 @@ function apply(s, cmd, ctx) {
       if ((e = need('PATROL_PLACE', isPolice, 'Solo la polizia dispone le pattuglie.'))) return err(e);
       if (!patrolTokens(s).includes(cmd.token)) return err('Gettone sconosciuto.');
       if (COLORS.includes(cmd.token) && !me.colors.includes(cmd.token)) return err(`Il gettone ${cmd.token} lo piazza solo il suo poliziotto.`);
-      if (cmd.pos !== null && !patrolSlots(s).includes(cmd.pos)) return err('Le pattuglie vanno sugli incroci.');
+      if (cmd.pos !== null && !patrolSlots(s).includes(cmd.pos)) return err(s.night > 1 ? 'Le pattuglie vanno sugli incroci gialli o sulle ultime posizioni dei poliziotti.' : 'La prima notte le pattuglie vanno sugli incroci gialli.');
       const there = cmd.pos !== null && s.patrols.find(p => p.pos === cmd.pos && p.token !== cmd.token);
       if (there) return err('Su questo incrocio c\'è già un altro gettone pattuglia.');
       s.patrols = s.patrols.filter(p => p.token !== cmd.token);

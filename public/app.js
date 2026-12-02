@@ -454,7 +454,7 @@ function turnText() {
   switch (ph) {
     case 'HIDEOUT': return isJack() ? ['Scegli il covo', 'Scegli uno dei numeri evidenziati. Solo tu vedrai la posizione del covo.'] : ['Jack sta scegliendo il covo', `${jackName} sceglie in segreto dove nascondersi.`];
     case 'WOMEN_PLACE': return isJack() ? ['Posiziona le donne', 'Premi Posiziona per mettere le donne coperte sui numeri rossi.'] : ['Ora tocca a Jack', `${jackName} posiziona le donne coperte.`];
-    case 'PATROL_PLACE': return isPolice() ? ['Disponete le pattuglie', `Trascina il tuo gettone e quelli falsi su un incrocio qualsiasi: servono tutti e ${PATROL_N}.${S.legal?.patrolCover?.length ? ' Gli incroci segnati "da coprire" vanno coperti.' : ''} Poi premi Conferma pattuglie.`] : ['Ora tocca alla polizia', 'La polizia dispone le pattuglie coperte.'];
+    case 'PATROL_PLACE': return isPolice() ? ['Disponete le pattuglie', `Trascina il tuo gettone e quelli falsi sugli incroci contornati di giallo: servono tutti e ${PATROL_N}.${S.legal?.patrolCover?.length ? ' Gli incroci segnati "da coprire" vanno coperti.' : ''} Poi premi Conferma pattuglie.`] : ['Ora tocca alla polizia', 'La polizia dispone le pattuglie coperte.'];
     case 'WOMEN_REVEAL': return isJack() ? ['Rivela le vittime', 'Premi Rivela: le donne marcate diventano pedine bianche.'] : ['Ora tocca a Jack', `${jackName} sta per rivelare le potenziali vittime.`];
     case 'CRIME': {
       if (!isJack()) return ['Jack decide', `Ora ${ROMAN[S.hour - 1]}. ${jackName} colpisce o attende.`];
@@ -701,6 +701,7 @@ function renderBoard(it) {
     clue: S.clues || [], // verdi per tutti fino a fine notte; i "niente" si vedono solo nel popup
     inv,
     cover,
+    slot: L.patrol || [], // incroci ammessi per le pattuglie: contorno giallo
     'kbd-focus': kbdNode != null ? [kbdNode] : [],
     target: [...it.targets.keys()],
   });

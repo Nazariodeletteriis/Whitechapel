@@ -409,6 +409,9 @@ body.drop-bad, body.drop-bad * { cursor: var(--cur-vietato, not-allowed) !import
 .num.clue circle { fill: var(--clue); stroke: #0f4a1f; stroke-width: 3; filter: drop-shadow(0 0 4px rgba(92, 196, 111, 0.95)); }
 .num.inv circle { stroke: var(--ink); stroke-width: 2.6; stroke-dasharray: 3 2; }
 .cross rect { fill: #221914; stroke: #f0e4c8; stroke-width: 1; }
+/* incroci ammessi per le pattuglie: più grandi e contornati d'oro, più accesi mentre trascini */
+.cross.slot rect { stroke: var(--gold); stroke-width: 3.5; transform-box: fill-box; transform-origin: center; transform: scale(1.5); filter: drop-shadow(0 0 3px var(--gold)); }
+body.dragging .cross.slot rect { stroke-width: 4.5; filter: drop-shadow(0 0 7px var(--gold)) drop-shadow(0 0 2px #fff6d0); }
 .cross.cover rect { fill: var(--blood); stroke: #fbf3e2; stroke-width: 2.6; }
 .cover-ring { fill: rgba(168, 36, 31, 0.18); stroke: var(--blood-2); stroke-width: 3; stroke-dasharray: 6 4; }
 .cover-label { font: 800 12px var(--sans); letter-spacing: 0.04em; fill: #fbf3e2; stroke: var(--blood); stroke-width: 3; paint-order: stroke; text-anchor: middle; }

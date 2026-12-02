@@ -19,7 +19,6 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 // dati pubblici della plancia: nessuna informazione di partita
 app.get('/api/board', (_req, res) => res.json({
   ...mappa,
-  yellow: [], // regola della casa: nessun incrocio di partenza obbligato
   alleyMid: [...G.alleyMid],
   crossSees: Object.fromEntries([...G.crossSees].map(([k, v]) => [k, [...v]])),
 }));

@@ -163,9 +163,10 @@ test('una pedina a testa; i colori non scelti diventano pattuglie false', () => 
   assert.deepEqual(E._internal.patrolTokens(s), ['rosso', 'verde', 'falso1', 'falso2', 'falso3', 'falso4', 'falso5']);
   go('J', { type: 'hideout', num: 70 }); go('J', { type: 'placeWomen' });
   assert.equal(go('A', { type: 'patrol', token: 'verde', pos: 'I44' }).ok, false, 'il verde lo piazza solo B');
-  assert.ok(go('A', { type: 'patrol', token: 'rosso', pos: 'I12' }).ok, 'qualsiasi incrocio');
-  assert.equal(go('B', { type: 'patrol', token: 'falso1', pos: 'I12' }).ok, false, 'non si scalza il gettone di un collega');
-  assert.equal(s.patrols.find(p => p.pos === 'I12').token, 'rosso');
+  assert.equal(go('A', { type: 'patrol', token: 'rosso', pos: 'I12' }).ok, false, 'prima notte: solo incroci gialli');
+  assert.ok(go('A', { type: 'patrol', token: 'rosso', pos: 'I13' }).ok, 'incrocio giallo');
+  assert.equal(go('B', { type: 'patrol', token: 'falso1', pos: 'I13' }).ok, false, 'non si scalza il gettone di un collega');
+  assert.equal(s.patrols.find(p => p.pos === 'I13').token, 'rosso');
 });
 
 test('la lanterna attraversa un isolato, mai il canale', () => {
