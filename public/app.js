@@ -1,0 +1,979 @@
+// Client del tavolo. Il server è autorevole: qui si mostra `state` e si mandano comandi.
+// Le destinazioni valide arrivano già calcolate in `state.legal`: il client non conosce le regole.
+import { createBoard } from './board.js';
+
+const $ = id => document.getElementById(id);
+const COLORS = ['blu', 'giallo', 'marrone', 'rosso', 'verde'];
+const PATROL_TOKENS = [...COLORS, 'falso1', 'falso2'];
+const ROMAN = ['I', 'II', 'III', 'IV', 'V'];
+const MAX_MOVES = 15;
+const PRE_HUNT = new Set(['HIDEOUT', 'WOMEN_PLACE', 'PATROL_PLACE', 'WOMEN_REVEAL', 'CRIME', 'WOMEN_MOVE', 'PATROL_PEEK']);
+const SESSION_KEY = 'whitechapel-session';
+const ACK_TIMEOUT_MS = 8000;
+const TOAST_MS = 4200;
+const TOKEN_SRC = name => `/assets/token/${name}.webp`;
+
+const session = {
+  load() { try { return JSON.parse(localStorage.getItem(SESSION_KEY)); } catch { return null; } },
+  save(v) { try { localStorage.setItem(SESSION_KEY, JSON.stringify(v)); } catch { /* storage non disponibile */ } },
+  clear() { try { localStorage.removeItem(SESSION_KEY); } catch { /* idem */ } },
+};
+const pref = { // interruttori locali: '1' / '0'
+  get(k, def) { try { const v = localStorage.getItem(k); return v == null ? def : v === '1'; } catch { return def; } },
+  set(k, on) { try { localStorage.setItem(k, on ? '1' : '0'); } catch { /* storage non disponibile */ } },
+};
+const AUDIO_KEY = 'whitechapel-audio';
+const CUTSCENE_KEY = 'whitechapel-cutscene';
+const VIDEO_KINDS = new Set(['covo', 'omicidio', 'carrozza', 'lanterna', 'investiga', 'arresto']);
+const STILL_MS = 2200;      // poster + didascalia (cutscene spente o movimento ridotto)
+const OUTCOME_MS = 1800;    // esito dell'arresto a fine video
+const GUARD_MS = 16000;     // un video che si pianta non blocca la coda
+const FADE_MS = 180;        // uscita dell'overlay
+const CAPO_IN_MS = 600;     // Capo: entrata dalla tavola (evento raro, una volta per notte)
+const CAPO_FLIP_MS = 1100;  // giro a moneta che rallenta
+const CAPO_TURNS = 3;
+const CAPO_HOLD_MS = 1500;  // pausa sul testo
+const CAPO_OUT_MS = 450;    // ritorno al posto
+const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
+const EASE_IN_OUT = 'cubic-bezier(0.77, 0, 0.175, 1)';
+const INV_CLOSE_MS = 1200;  // il popup d'indagine resta aperto un attimo sull'esito
+// randomUUID esiste solo in contesto sicuro (https o localhost): in LAN su http serve il ripiego
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+
+const socket = io();
+let S = null;            // ultima vista dal server
+let board = null;
+let joined = false;
+let lastVersion = -1;
+let roomCode = '';
+let lastEvent = null;    // id dell'ultimo evento visto; null = da fissare al prossimo state
+const ui = {
+  ctx: '', selected: null, mode: 'foot', carriageMid: null, kills: [], inv: null,
+  pending: false, optimistic: null, kbdTarget: null, finalSeen: false, fitted: false,
+};
+const pieceAt = new Map(); // chiave pedina -> nodo, dall'ultimo render
+
+// ---------- utilità UI ----------
+function toast(msg) {
+  const box = $('toasts');
+  while (box.children.length > 2) box.firstChild.remove();
+  const d = document.createElement('div');
+  d.className = 'toast';
+  d.textContent = msg;
+  box.appendChild(d);
+  setTimeout(() => { d.classList.add('out'); setTimeout(() => d.remove(), 200); }, TOAST_MS);
+}
+const show = (el, on) => { el.hidden = !on; };
+const seatName = id => S.seats.find(p => p.id === id)?.name || '?';
+const ownerOf = color => S.seats.find(p => p.colors && p.colors.includes(color));
+const isJack = () => S.me?.role === 'jack';
+const isPolice = () => S.me?.role === 'police';
+const nodeLabel = n => (typeof n === 'number' ? `Numero ${n}` : `Incrocio ${n.slice(1)}`);
+const tokenLabel = t => (t.startsWith('falso') ? `Falsa ${t.slice(5)}` : t[0].toUpperCase() + t.slice(1));
+
+function screen(name) {
+  for (const s of ['entry', 'lobby', 'game']) show($(`screen-${s}`), s === name);
+  document.body.dataset.screen = name;
+}
+
+// ---------- rete ----------
+function entered(res) {
+  joined = true;
+  roomCode = res.code;
+  session.save({ code: res.code, token: res.token });
+  history.replaceState(null, '', `/?stanza=${res.code}`);
+  render(); // lo state arriva prima dell'ack: ridisegna col codice
+}
+function join(payload, fromSaved) {
+  socket.emit('join', payload, res => {
+    if (res?.ok) { entered(res); return; }
+    if (fromSaved) { session.clear(); screen('entry'); }
+    $('err-code').textContent = res?.error || 'Impossibile entrare.';
+    if (fromSaved) toast('La partita salvata non esiste più.');
+  });
+}
+
+socket.on('connect', () => {
+  $('net').hidden = true;
+  const saved = session.load();
+  const invite = (new URLSearchParams(location.search).get('stanza') || '').toUpperCase();
+  if (saved && (!invite || saved.code === invite)) join({ code: saved.code, token: saved.token }, true);
+  else if (!S) { screen('entry'); $('in-code').value = invite; }
+});
+socket.on('disconnect', () => {
+  joined = false;
+  ui.pending = false;
+  lastEvent = null; // alla riconnessione non si rivedono gli eventi persi
+  $('net').hidden = false;
+});
+socket.on('state', view => {
+  if (board?.isDragging() && view.version !== lastVersion) {
+    board.cancelDrag();
+    toast('La situazione è cambiata durante lo spostamento: pedina riportata al suo posto.');
+  }
+  lastVersion = view.version;
+  S = view;
+  takeEvents(view.events);
+  render();
+});
+
+function send(cmd, optimistic) {
+  if (ui.pending) return;
+  if (!socket.connected || !joined) { toast('Sei offline: riprova quando torna la connessione.'); return; }
+  ui.pending = true;
+  ui.optimistic = optimistic || null;
+  render();
+  socket.timeout(ACK_TIMEOUT_MS).emit('cmd', { ...cmd, cmdId: newId() }, (err, res) => {
+    ui.pending = false;
+    ui.optimistic = null;
+    if (err) toast('Il server non risponde. Riprova.');
+    else if (!res.ok) { toast(res.error); ui.kills = []; ui.carriageMid = null; }
+    else ui.selected = null;
+    render();
+  });
+}
+
+// ---------- ingresso ----------
+function readName() {
+  const name = $('in-name').value.trim();
+  $('err-name').textContent = name ? '' : 'Scrivi un nome (al massimo 20 caratteri).';
+  if (!name) $('in-name').focus();
+  return name;
+}
+$('form-create').addEventListener('submit', e => {
+  e.preventDefault();
+  const name = readName();
+  if (!name) return;
+  socket.emit('create', { name }, res => {
+    if (!res?.ok) { $('err-name').textContent = res?.error || 'Impossibile creare la stanza.'; return; }
+    entered(res);
+  });
+});
+$('form-join').addEventListener('submit', e => {
+  e.preventDefault();
+  const code = $('in-code').value.trim().toUpperCase();
+  const valid = /^[A-Z0-9]{5}$/.test(code);
+  $('err-code').textContent = valid ? '' : 'Il codice ha 5 caratteri, lettere e numeri.';
+  if (!valid) { $('in-code').focus(); return; }
+  const name = readName();
+  if (name) join({ code, name }, false);
+});
+
+// ---------- sala d'attesa ----------
+$('btn-copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('invite-link').value); toast('Link copiato.'); }
+  catch { $('invite-link').select(); toast('Copia il link selezionato con Ctrl+C.'); }
+});
+$('role-jack').addEventListener('click', () => send({ type: 'role', role: 'jack' }));
+$('role-police').addEventListener('click', () => send({ type: 'role', role: 'police' }));
+$('btn-start').addEventListener('click', () => send({ type: 'start' }));
+
+function renderLobby() {
+  $('lobby-code').textContent = roomCode;
+  $('invite-link').value = roomCode ? `${location.origin}/?stanza=${roomCode}` : '';
+  $('btn-copy').disabled = !roomCode;
+  const list = $('seats');
+  list.replaceChildren();
+  for (let i = 0; i < 6; i++) {
+    const p = S.seats[i];
+    const li = document.createElement('li');
+    if (!p) { li.className = 'free'; li.textContent = 'Posto libero'; list.appendChild(li); continue; }
+    const name = document.createElement('strong');
+    name.textContent = p.name + (p.id === S.me?.id ? ' (tu)' : '');
+    const meta = document.createElement('span');
+    meta.textContent = [
+      p.role === 'jack' ? 'Jack' : p.role === 'police' ? 'Polizia' : 'Ruolo da scegliere',
+      i === 0 ? 'ospite' : null,
+      p.connected ? 'connesso' : 'disconnesso',
+    ].filter(Boolean).join(', ');
+    li.className = p.connected ? '' : 'off';
+    li.append(name, meta);
+    list.appendChild(li);
+  }
+  const jackTaken = S.seats.some(p => p.role === 'jack' && p.id !== S.me?.id);
+  $('role-jack').setAttribute('aria-pressed', isJack());
+  $('role-police').setAttribute('aria-pressed', isPolice());
+  $('role-jack').disabled = jackTaken || ui.pending;
+  $('role-jack').title = jackTaken ? 'Jack è già stato scelto' : '';
+  $('role-police').disabled = ui.pending;
+
+  const host = S.host === S.me?.id;
+  const missing = !S.seats.some(p => p.role === 'jack') ? 'Serve un giocatore che interpreti Jack.'
+    : !S.seats.some(p => p.role === 'police') ? 'Serve almeno un poliziotto.'
+      : S.seats.some(p => !p.role) ? 'Tutti devono scegliere un ruolo.' : '';
+  show($('btn-start'), host);
+  $('btn-start').disabled = !!missing || ui.pending;
+  $('start-hint').textContent = host ? missing : `In attesa che ${seatName(S.host)} avvii la partita.`;
+}
+
+// ---------- interazione: cosa posso muovere e dove ----------
+function interaction() {
+  const L = S.legal || {};
+  const it = { targets: new Map(), movable: new Set(), pulse: false, expect: null, needsPiece: false };
+  const add = (nodes, fn) => nodes.forEach(n => it.targets.set(n, () => fn(n)));
+  switch (S.phase) {
+    case 'HIDEOUT':
+      if (L.hideout) { it.expect = 'num'; it.pulse = true; add(L.hideout, num => send({ type: 'hideout', num })); }
+      break;
+    case 'PATROL_PLACE':
+      if (L.patrol) {
+        it.expect = 'cross'; it.needsPiece = true;
+        PATROL_TOKENS.forEach(t => it.movable.add(`pat:${t}`));
+        const token = ui.selected?.startsWith('pat:') && ui.selected.slice(4);
+        if (token) add(L.patrol, pos => send({ type: 'patrol', token, pos }, { key: ui.selected, node: pos }));
+      }
+      break;
+    case 'CRIME':
+      if (L.kill) {
+        it.expect = 'num';
+        add(L.kill.filter(n => !ui.kills.includes(n)), num => {
+          ui.kills = [...ui.kills, num];
+          if (ui.kills.length === L.killCount) send({ type: 'kill', targets: ui.kills });
+          else render();
+        });
+      }
+      break;
+    case 'WOMEN_MOVE':
+      if (L.moveWoman) {
+        it.expect = 'num'; it.needsPiece = true;
+        S.whitePawns.forEach((n, i) => { if (L.moveWoman[n]) it.movable.add(`w:${i}`); });
+        const from = it.movable.has(ui.selected) ? pieceAt.get(ui.selected) : null;
+        if (from != null) add(L.moveWoman[from], to => send({ type: 'moveWoman', from, to }, { key: ui.selected, node: to }));
+      }
+      break;
+    case 'PATROL_PEEK':
+      if (L.peek) { it.expect = 'cross'; add(L.peek, pos => send({ type: 'peekPatrol', pos })); }
+      break;
+    case 'HUNT_JACK':
+      if (L.jack) {
+        it.expect = 'num';
+        it.movable.add('jack');
+        if (ui.mode !== 'carriage') add(L.jack[ui.mode], n => send({ type: 'jackMove', mode: ui.mode, path: [n] }, { key: 'jack', node: n }));
+        else if (ui.carriageMid == null) add([...new Set(L.jack.carriage.map(p => p[0]))], m => { ui.carriageMid = m; render(); });
+        else {
+          const mid = ui.carriageMid;
+          add(L.jack.carriage.filter(p => p[0] === mid).map(p => p[1]),
+            end => send({ type: 'jackMove', mode: 'carriage', path: [mid, end] }, { key: 'jack', node: end }));
+        }
+      }
+      break;
+    case 'HUNT_POLICE_MOVE':
+      if (L.policeMove) {
+        const key = `pol:${L.policeMove.color}`;
+        it.expect = 'cross';
+        it.movable.add(key);
+        add(L.policeMove.to, to => send({ type: 'policeMove', to }, { key, node: to }));
+      }
+      break;
+    case 'HUNT_POLICE_ACT':
+      if (L.investigate) {
+        it.expect = 'num';
+        if (ui.inv === 'search') add(L.investigate.search, num => send({ type: 'search', num }));
+        if (ui.inv === 'arrest') add(L.investigate.arrest, num => send({ type: 'arrest', num }));
+      }
+      break;
+  }
+  return it;
+}
+
+// Motivo leggibile per un rilascio vietato.
+// ponytail: il server non espone perché una destinazione manca da `legal`, quindi
+// "fuori portata" e "strada bloccata" restano accorpati (vedi report).
+function reason(key, node, it) {
+  const ph = S.phase;
+  if (!it.movable.has(key)) {
+    if (key.startsWith('pol:')) {
+      if (!isPolice()) return 'Le pedine della polizia non sono tue.';
+      if (ph === 'HUNT_POLICE_MOVE') return `Non è il tuo turno: ora muove il poliziotto ${S.turnColor}.`;
+      return 'Non è il tuo turno: i poliziotti si muovono dopo Jack.';
+    }
+    if (key.startsWith('w:')) {
+      if (ph !== 'WOMEN_MOVE') return 'Le pedine bianche si spostano solo quando Jack attende.';
+      return isJack() ? 'Le pedine bianche le muove la polizia.' : 'Questa pedina si è già mossa.';
+    }
+    if (key.startsWith('pat')) return isPolice() ? 'Le pattuglie si dispongono solo prima del delitto.' : 'Le pattuglie le dispone la polizia.';
+    if (key.startsWith('fd:')) return 'Le donne coperte restano dove sono.';
+    return 'Non è il tuo turno.';
+  }
+  if (it.expect === 'cross' && typeof node === 'number') return 'Qui serve un incrocio (quadrato scuro), non un numero.';
+  if (it.expect === 'num' && typeof node === 'string') return ph === 'HUNT_JACK' ? 'Jack si muove solo sui numeri.' : 'Qui serve un numero, non un incrocio.';
+  switch (ph) {
+    case 'HUNT_JACK': return ui.mode === 'carriage' ? (ui.carriageMid == null ? 'In carrozza la tappa è un numero vicino a Jack.' : 'L\'arrivo in carrozza è un numero vicino alla tappa scelta.')
+      : ui.mode === 'lantern' ? 'Con la lanterna attraversi solo un vicolo da un capo all\'altro.'
+      : 'Destinazione fuori portata o strada bloccata da un poliziotto.';
+    case 'HUNT_POLICE_MOVE': return 'Destinazione fuori portata: al massimo due incroci, non occupati.';
+    case 'WOMEN_MOVE': return 'Destinazione vietata: non adiacente, occupata, accanto a una pattuglia o su una scena del crimine.';
+    case 'PATROL_PLACE': return 'Le pattuglie vanno sugli incroci evidenziati.';
+    default: return 'Destinazione non valida.';
+  }
+}
+
+const hooks = {
+  canDrag: () => !ui.pending,
+  isTarget: node => { const it = interaction(); return it.movable.has(ui.selected) && it.targets.has(node); },
+  discClass,
+  onDragStart(key) { ui.selected = key; ui.kbdTarget = null; render(); },
+  onDrop(key, node, pt) {
+    const it = interaction();
+    if (node === undefined) { render(); return; }               // annullato
+    const res = $('reserve').getBoundingClientRect();
+    const onReserve = pt && !$('reserve').hidden && pt.x >= res.left && pt.x <= res.right && pt.y >= res.top && pt.y <= res.bottom;
+    if (onReserve && key.startsWith('pat:') && it.movable.has(key)) {
+      if (S.patrols.some(p => p.token === key.slice(4))) send({ type: 'patrol', token: key.slice(4), pos: null });
+      else render();
+      return;
+    }
+    if (node == null) { toast('Rilascia la pedina su un bersaglio evidenziato.'); render(); return; }
+    if (it.movable.has(key) && it.targets.has(node)) { it.targets.get(node)(); return; }
+    board.flashBad(node);
+    toast(reason(key, node, it));
+    render();
+  },
+  onTap(key, cx, cy) {
+    if (ui.pending) return;
+    const it = interaction();
+    if (key && it.movable.has(key)) { ui.selected = ui.selected === key ? null : key; render(); return; }
+    const node = key && it.targets.has(pieceAt.get(key)) ? pieceAt.get(key) : board.nearest(cx, cy, n => it.targets.has(n));
+    if (node == null) return;
+    // una mossa è irreversibile: col tocco serve prima la pedina (il drag la seleziona da sé)
+    if (it.movable.size && !it.movable.has(ui.selected)) { toast('Prima tocca la pedina, poi la destinazione.'); return; }
+    it.targets.get(node)();
+  },
+};
+
+// ---------- pannelli di gioco ----------
+function turnText() {
+  const ph = S.phase, me = S.me || {};
+  const jackName = S.seats.find(p => p.role === 'jack')?.name || 'Jack';
+  const c = S.turnColor, owner = c && ownerOf(c);
+  const mine = owner && owner.id === me.id;
+  switch (ph) {
+    case 'HIDEOUT': return isJack() ? ['Scegli il covo', 'Clicca uno dei numeri che lampeggiano. Solo tu lo vedrai.'] : ['Jack sta scegliendo il covo', `${jackName} sceglie in segreto dove nascondersi.`];
+    case 'WOMEN_PLACE': return isJack() ? ['Posiziona le donne', 'Premi POSIZIONA per mettere le donne coperte sui numeri rossi.'] : ['Ora tocca a Jack', `${jackName} posiziona le donne coperte.`];
+    case 'PATROL_PLACE': return isPolice() ? ['Disponete le pattuglie', 'Trascina i 7 gettoni sugli incroci evidenziati, poi premi Conferma pattuglie.'] : ['Ora tocca alla polizia', 'La polizia dispone le pattuglie coperte.'];
+    case 'WOMEN_REVEAL': return isJack() ? ['Rivela le vittime', 'Premi RIVELA: le donne marcate diventano pedine bianche.'] : ['Ora tocca a Jack', `${jackName} sta per rivelare le potenziali vittime.`];
+    case 'CRIME': {
+      if (!isJack()) return ['Jack decide', `Ora ${ROMAN[S.hour - 1]}. ${jackName} colpisce o attende.`];
+      const n = S.legal?.killCount || 1;
+      const hint = n === 2 ? `Clicca due pedine bianche in ordine: la seconda è la partenza della fuga${ui.kills.length ? ` (scelta: ${ui.kills[0]})` : ''}.` : 'Clicca la pedina bianca da colpire.';
+      return ['Colpisci o attendi', `${hint}${S.legal?.wait ? ' Oppure premi Attendi.' : ' All\'ora V devi colpire.'}`];
+    }
+    case 'WOMEN_MOVE': return isPolice() ? ['Spostate le pedine bianche', 'Trascina ogni pedina bianca su un numero adiacente libero, una volta ciascuna.'] : ['Ora tocca alla polizia', 'La polizia sposta le pedine bianche.'];
+    case 'PATROL_PEEK': return isJack() ? ['Scopri una pattuglia', 'Clicca una pattuglia coperta per vedere se è vera, oppure salta.'] : ['Ora tocca a Jack', `${jackName} può scoprire una pattuglia.`];
+    case 'HUNT_JACK': {
+      if (!isJack()) return ['Jack si muove nell\'ombra', 'Attendete la sua mossa segreta.'];
+      const how = ui.mode === 'carriage' ? (ui.carriageMid == null ? 'Carrozza: scegli la tappa intermedia.' : `Carrozza: tappa ${ui.carriageMid}, ora scegli l'arrivo.`)
+        : ui.mode === 'lantern' ? 'Lanterna: attraversa un vicolo.' : 'A piedi: un numero vicino. Torna al covo per vincere la notte.';
+      return ['Muovi Jack', `Trascina Jack, oppure tocca Jack e poi la destinazione. ${how}`];
+    }
+    case 'HUNT_POLICE_MOVE': return mine ? [`Muovi il poliziotto ${c}`, 'Trascinalo (o toccalo e poi tocca l\'incrocio) fino a due incroci di distanza, oppure premi Resta fermo.'] : [`Ora tocca al poliziotto ${c}`, `${owner?.name || '?'} muove il poliziotto ${c}.`];
+    case 'HUNT_POLICE_ACT': return mine ? [`Il poliziotto ${c} indaga`, 'Premi INVESTIGARE: cerca indizi sui numeri evidenziati o tenta un arresto.'] : [`Ora tocca al poliziotto ${c}`, `${owner?.name || '?'} indaga con il poliziotto ${c}.`];
+    case 'NIGHT_END': return ['La notte è finita', 'Jack è rientrato al covo. Chiunque può avviare la notte seguente.'];
+    case 'GAME_OVER': return [S.winner === 'jack' ? 'Vince Jack' : 'Vince la polizia', S.reason || ''];
+    default: return ['', ''];
+  }
+}
+
+function renderPanel(it) {
+  const L = S.legal || {};
+  // a NIGHT_END il server ha già avanzato `night`
+  $('st-night').textContent = S.phase === 'NIGHT_END' ? `Notte ${S.night - 1} conclusa` : `Notte ${S.night} di 4`;
+  $('st-hour').textContent = `Ora ${ROMAN[(S.hour || 1) - 1]}`;
+  $('st-moves').textContent = `Mosse ${S.movesUsed}/${MAX_MOVES}`;
+  const [title, hint] = turnText();
+  $('turn-title').textContent = title;
+  $('turn-hint').textContent = hint;
+
+  const dis = b => { b.disabled = ui.pending; return b; };
+  show(dis($('a-wait')), L.wait !== undefined);
+  $('a-wait').disabled = !L.wait || ui.pending;
+  show(dis($('a-kill-reset')), ui.kills.length > 0);
+  show(dis($('a-peek-skip')), !!L.peek);
+  show(dis($('a-stay')), !!L.policeMove);
+  show(dis($('a-carriage-reset')), ui.carriageMid != null);
+  show(dis($('a-next')), !!L.nextNight);
+
+  // Jack
+  show($('jack'), isJack());
+  if (isJack()) {
+    $('a-place').disabled = !L.placeWomen || ui.pending;
+    $('a-reveal').disabled = !L.revealWomen || ui.pending;
+    $('n-carriage').textContent = `×${S.specials?.carriage ?? 0}`;
+    $('n-lantern').textContent = `×${S.specials?.lantern ?? 0}`;
+    for (const b of document.querySelectorAll('.mode')) {
+      const m = b.dataset.mode;
+      b.setAttribute('aria-pressed', ui.mode === m);
+      b.disabled = m !== 'foot' && !(S.specials?.[m] > 0);
+    }
+    $('jk-hideout').textContent = S.hideout ?? 'non scelto';
+    $('jk-count').textContent = `${S.movesUsed}/${MAX_MOVES}`;
+    $('jk-notebook').textContent = S.notebook?.length && S.phase !== 'NIGHT_END' ? S.notebook.join(' - ') : 'vuoto';
+    fillHistory($('jk-history'), S.history || []);
+  }
+
+  // riserva pattuglie
+  show($('reserve'), !!L.patrol);
+  if (L.patrol) {
+    for (const b of $('reserve-tokens').children) {
+      const placed = S.patrols.find(p => p.token === b.dataset.token);
+      b.classList.toggle('placed', !!placed);
+      b.setAttribute('aria-pressed', ui.selected === `pat:${b.dataset.token}`);
+      b.querySelector('small').textContent = placed ? `su ${placed.pos.slice(1)}` : 'in riserva';
+    }
+    $('a-confirm-patrols').disabled = S.patrols.length !== 7 || ui.pending;
+  }
+
+  // poliziotti: prima si muovono tutti in ordine, poi indagano nello stesso ordine
+  const act = S.phase === 'HUNT_POLICE_ACT';
+  const hunt = !!S.order && (act || S.phase === 'HUNT_POLICE_MOVE');
+  const now = hunt ? S.order.indexOf(S.turnColor) : -1;
+  show($('police-turns'), !!S.order); // tutta la notte: il Capo resta segnalato
+  if (S.order) {
+    $('police-seq').replaceChildren(...S.order.map((c, i) => {
+      const li = document.createElement('li');
+      li.className = [i === now && 'now', c === S.chief && 'chief'].filter(Boolean).join(' ');
+      const disc = document.createElement('span');
+      disc.className = `disc c-${c}`;
+      const name = document.createElement('span');
+      name.textContent = tokenLabel(c) + (c === S.chief ? ' ★ Capo' : '');
+      const st = document.createElement('small');
+      if (hunt) st.textContent = i < now ? (act ? '✓ indagato' : '✓ mosso') : i === now ? 'in corso' : act ? '✓ mosso' : 'in attesa';
+      li.append(disc, name, st);
+      return li;
+    }));
+  }
+  show($('investigate'), hunt && isPolice());
+  if (hunt) {
+    const I = L.investigate;
+    $('a-investigate').disabled = !I || ui.pending;
+    $('a-investigate').setAttribute('aria-expanded', !!I && ui.inv !== null);
+    $('a-investigate').classList.toggle('attn', !!I && ui.inv === null);
+    $('inv-why').textContent = !act ? `Si indaga dopo che tutti i poliziotti si sono mossi (${now}/${S.order.length} mossi).`
+      : I ? `Tocca a te: indaga col poliziotto ${S.turnColor}.` : `Ora indaga il poliziotto ${S.turnColor}.`;
+    show($('inv-choices'), !!I && ui.inv !== null);
+    show($('a-end'), !!I);
+    if (I) {
+      $('a-search').disabled = !I.search.length || ui.pending;
+      $('a-arrest').disabled = !I.arrest.length || ui.pending;
+      $('a-end').disabled = ui.pending;
+    }
+  }
+
+  renderKeyboard(it);
+
+  const players = $('players');
+  players.replaceChildren(...S.seats.map(p => {
+    const li = document.createElement('li');
+    const turn = (p.role === 'jack' && ['HUNT_JACK', 'HIDEOUT', 'WOMEN_PLACE', 'WOMEN_REVEAL', 'CRIME', 'PATROL_PEEK'].includes(S.phase))
+      || (S.turnColor && p.colors?.includes(S.turnColor));
+    li.className = (p.connected ? '' : 'off') + (turn ? ' turn' : '');
+    const role = p.role === 'jack' ? 'Jack' : `Polizia: ${(p.colors || []).join(', ')}`;
+    li.textContent = `${p.name}${p.id === S.me?.id ? ' (tu)' : ''}, ${role}${p.connected ? '' : ', disconnesso'}`;
+    return li;
+  }));
+
+  const log = $('log');
+  log.replaceChildren(...S.log.slice(-30).map(t => { const li = document.createElement('li'); li.textContent = t; return li; }));
+  log.scrollTop = log.scrollHeight;
+}
+
+function fillHistory(list, nights) {
+  list.replaceChildren(...nights.map(h => {
+    const li = document.createElement('li');
+    li.textContent = `Notte ${h.night}: ${(h.notebook || []).join(' - ') || 'nessuna mossa'}`;
+    return li;
+  }));
+}
+
+// select nativi: alternativa da tastiera al drag, ricostruiti solo se cambiano le opzioni
+let kbdSig = '';
+function renderKeyboard(it) {
+  const pieces = it.needsPiece ? [...it.movable].filter(k => pieceAt.has(k) || k.startsWith('pat:')) : [];
+  const targets = [...it.targets.keys()].sort((a, b) => String(a).localeCompare(String(b), 'it', { numeric: true }));
+  show($('kbd'), targets.length > 0 || pieces.length > 0);
+  const sig = JSON.stringify([pieces, targets, ui.selected]);
+  if (sig !== kbdSig) {
+    kbdSig = sig;
+    const opt = (value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; return o; };
+    const ps = $('kbd-piece');
+    show(ps, pieces.length > 0);
+    ps.replaceChildren(opt('', 'Scegli la pedina'), ...pieces.map(k => opt(k, pieceTitle(k))));
+    ps.value = ui.selected && pieces.includes(ui.selected) ? ui.selected : '';
+    const ts = $('kbd-target');
+    ts.replaceChildren(opt('', targets.length ? 'Scegli la destinazione' : 'Prima scegli la pedina'), ...targets.map(n => opt(String(n), nodeLabel(n))));
+    ts.value = ui.kbdTarget != null && targets.includes(ui.kbdTarget) ? String(ui.kbdTarget) : '';
+  }
+  $('kbd-go').disabled = ui.pending || !$('kbd-target').value;
+}
+$('kbd-piece').addEventListener('change', e => { ui.selected = e.target.value || null; render(); });
+$('kbd-target').addEventListener('change', e => {
+  const v = e.target.value;
+  ui.kbdTarget = v === '' ? null : /^\d+$/.test(v) ? Number(v) : v;
+  render();
+});
+$('kbd-go').addEventListener('click', () => {
+  const it = interaction();
+  if (ui.kbdTarget != null && it.targets.has(ui.kbdTarget)) { const n = ui.kbdTarget; ui.kbdTarget = null; it.targets.get(n)(); }
+});
+
+function pieceTitle(key) {
+  if (key === 'jack') return 'Jack';
+  if (key.startsWith('pol:')) return `Poliziotto ${key.slice(4)}`;
+  if (key.startsWith('pat:')) return `Pattuglia ${tokenLabel(key.slice(4))}`;
+  if (key.startsWith('w:')) return `Pedina bianca in ${pieceAt.get(key)}`;
+  return key;
+}
+function discClass(key) {
+  if (key.startsWith('pat@')) return 'covered';
+  const t = key.slice(4);
+  return t.startsWith('falso') ? 'fake' : `c-${t}`;
+}
+
+// ---------- plancia ----------
+function renderBoard(it) {
+  const P = [];
+  pieceAt.clear();
+  const opt = ui.carriageMid != null ? { key: 'jack', node: ui.carriageMid } : ui.optimistic;
+  const put = (key, node, src, title, extra = {}) => {
+    const n = opt?.key === key ? opt.node : node;
+    const q = board.pos.get(n);
+    if (!q) return;
+    pieceAt.set(key, n);
+    const cls = [extra.cls, it.movable.has(key) && 'movable', ui.selected === key && 'selected',
+      ui.optimistic?.key === key && 'pending', board.isDragging() && ui.selected === key && 'lifted'];
+    P.push({ key, x: q.x, y: q.y, src, title, label: extra.label, cls: cls.filter(Boolean).join(' ') });
+  };
+
+  for (const n of S.womenFaceDown || []) put(`fd:${n}`, n, TOKEN_SRC('donna-vuoto'), `Donna coperta in ${n}`);
+  (S.whitePawns || []).forEach((n, i) => put(`w:${i}`, n, TOKEN_SRC(`donna-${(i % 5) + 1}`), `Potenziale vittima in ${n}`,
+    { cls: ui.kills.includes(n) ? 'chosen' : '' }));
+  if (S.police) {
+    const dim = PRE_HUNT.has(S.phase);
+    if (!dim || S.phase === 'PATROL_PLACE') for (const c of COLORS) if (S.police[c]) put(`pol:${c}`, S.police[c], TOKEN_SRC(`poliziotto-${c}`),
+      dim ? `Ultima posizione del poliziotto ${c}: serve una pattuglia` : `Poliziotto ${c}${c === S.turnColor ? ', di turno' : ''}`,
+      { cls: dim ? 'dim' : c === S.turnColor ? 'turn' : '' });
+  }
+  for (const p of S.patrols || []) {
+    if (!p.pos) continue;
+    const key = p.token ? `pat:${p.token}` : `pat@${p.pos}`;
+    const label = !p.token ? '?' : p.token.startsWith('falso') ? 'F' : 'P';
+    const title = !p.token ? 'Pattuglia coperta' : p.token.startsWith('falso') ? 'Pattuglia falsa' : `Pattuglia ${p.token}`;
+    put(key, p.pos, '', title, { cls: `patrol ${discClass(key)}`, label });
+  }
+  if (S.jackPos != null) put('jack', S.jackPos, TOKEN_SRC('jack'), isJack() ? 'Jack, lo vedi solo tu' : 'Jack');
+  board.setPieces(P);
+
+  const L = S.legal || {};
+  const inv = L.investigate && !ui.inv ? [...new Set([...L.investigate.search, ...L.investigate.arrest])] : [];
+  board.setNodeClasses({
+    clue: S.clues || [], // verdi per tutti fino a fine notte; i "niente" si vedono solo nel popup
+    inv,
+    slot: !isPolice() && S.patrolSlots ? S.patrolSlots : [],
+    'kbd-focus': ui.kbdTarget != null ? [ui.kbdTarget] : [],
+  });
+
+  const data = board.data;
+  board.setMarks(mk => {
+    for (const c of S.crimeScenes || []) {
+      const q = board.pos.get(c.num);
+      const g = mk('g', { class: 'crime' });
+      mk('circle', { cx: q.x, cy: q.y, r: 14 }, g);
+      mk('text', { x: q.x, y: q.y - 15 }, g).textContent = ROMAN[c.night - 1];
+    }
+    if (S.hideout != null) {
+      const q = board.pos.get(S.hideout);
+      const g = mk('g', { class: 'hideout' });
+      mk('circle', { cx: q.x, cy: q.y, r: 15 }, g);
+      mk('text', { x: q.x, y: q.y + 26 }, g).textContent = 'COVO';
+    }
+    if (S.phase === 'GAME_OVER') {
+      for (const h of finalNights()) {
+        const pts = (h.notebook || []).map(n => board.pos.get(n)).filter(Boolean);
+        mk('polyline', { class: `path${h.night === S.night ? ' last' : ''}`, points: pts.map(p => `${p.x},${p.y}`).join(' ') });
+      }
+    }
+    ui.kills.forEach((n, i) => {
+      const q = board.pos.get(n);
+      mk('text', { class: 'order', x: q.x + 14, y: q.y - 12 }, undefined).textContent = String(i + 1);
+    });
+    const tg = it.pulse ? mk('g', { class: 'pulse' }) : mk('g', { class: 'targets' });
+    for (const n of it.targets.keys()) {
+      const q = board.pos.get(n);
+      mk('circle', { class: 'tgt', cx: q.x, cy: q.y, r: typeof n === 'number' ? 13 : 10 }, tg);
+      if (!it.pulse) mk('text', { class: 'tick', x: q.x + 10, y: q.y - 9 }, tg).textContent = '✓';
+    }
+    // pista: ora, mosse colorate per tipo, notte
+    const pista = data.pista;
+    const hourP = pista.filter(p => p.gruppo === 'ore')[(S.hour || 1) - 1];
+    if (hourP) mk('circle', { class: 'track-hour', cx: hourP.x, cy: hourP.y, r: 11 });
+    const moves = pista.filter(p => p.gruppo === 'mosse');
+    const LETTER = { mossa: '', carriage: 'C', lantern: 'L', delitto: '†' };
+    (S.track || []).forEach((type, i) => {
+      const p = moves[i];
+      if (!p) return;
+      mk('circle', { class: `track-move t-${type}`, cx: p.x, cy: p.y, r: 10 });
+      if (LETTER[type]) mk('text', { class: 'track-letter', x: p.x, y: p.y + 4 }).textContent = LETTER[type];
+    });
+    const nightP = pista.filter(p => p.gruppo === 'notti')[S.night - 1];
+    if (nightP) mk('circle', { class: 'track-night', cx: nightP.x, cy: nightP.y, r: 17 });
+  });
+}
+
+function finalNights() {
+  const nights = [...(S.history || [])];
+  if (S.notebook && !nights.some(h => h.night === S.night)) nights.push({ night: S.night, notebook: S.notebook });
+  return nights;
+}
+
+function renderFinal() {
+  const dlg = $('final');
+  if (S.phase !== 'GAME_OVER') { if (dlg.open) dlg.close(); ui.finalSeen = false; return; }
+  $('final-title').textContent = S.winner === 'jack' ? 'Vince Jack' : 'Vince la polizia';
+  $('final-reason').textContent = S.reason || '';
+  $('final-hideout').textContent = S.hideout != null ? `Il covo era al numero ${S.hideout}.` : '';
+  fillHistory($('final-path'), finalNights());
+  // l'arresto riuscito arriva con il suo video: il finale aspetta la fine della coda
+  if (!ui.finalSeen && !scene && !queue.length) { ui.finalSeen = true; dlg.showModal(); }
+}
+
+// ---------- render principale ----------
+function render() {
+  if (!S) return;
+  if (S.phase === 'LOBBY') { screen('lobby'); renderLobby(); return; }
+  screen('game');
+  const ctx = `${S.phase}|${S.night}|${S.turnColor}|${S.hour}`;
+  if (ctx !== ui.ctx) {
+    ui.ctx = ctx;
+    Object.assign(ui, { selected: null, carriageMid: null, kills: [], inv: null, kbdTarget: null });
+    if (S.phase === 'HUNT_POLICE_ACT' && S.legal?.investigate) toast(`Tocca a te indagare col poliziotto ${S.turnColor}`);
+  }
+  if (ui.mode !== 'foot' && !(S.specials?.[ui.mode] > 0)) ui.mode = 'foot';
+  if (!board) return; // la plancia arriva da /api/board
+  if (!ui.fitted) { ui.fitted = true; board.reset(); } // misura solo quando la plancia è visibile
+  const it = interaction();
+  renderBoard(it);
+  renderPanel(it);
+  renderInv();
+  renderFinal();
+}
+
+// ---------- pulsanti di gioco ----------
+const on = (id, fn) => $(id).addEventListener('click', fn);
+on('a-place', () => send({ type: 'placeWomen' }));
+on('a-reveal', () => send({ type: 'revealWomen' }));
+on('a-wait', () => send({ type: 'wait' }));
+on('a-kill-reset', () => { ui.kills = []; render(); });
+on('a-peek-skip', () => send({ type: 'peekPatrol', pos: null }));
+on('a-stay', () => send({ type: 'policeMove', to: S.police[S.turnColor] }));
+on('a-carriage-reset', () => { ui.carriageMid = null; render(); });
+on('a-next', () => send({ type: 'nextNight' }));
+on('a-confirm-patrols', () => send({ type: 'confirmPatrols' }));
+on('a-investigate', () => {
+  if (ui.inv !== null) { ui.inv = null; render(); return; }
+  ui.inv = 'search'; // il clic sulla mappa resta valido, come prima
+  send({ type: 'investigate' }); // fa partire il video per tutti; il server lo emette una volta per turno
+  render();
+});
+on('a-search', () => openInv('search'));
+on('a-arrest', () => openInv('arrest'));
+on('a-end', () => send({ type: 'endAction' }));
+on('final-close', () => $('final').close());
+const leave = () => { session.clear(); location.href = '/'; };
+on('final-new', leave);
+on('exit-lobby', leave);
+on('exit-game', () => { if (confirm('Uscire dalla stanza? Potrai rientrare solo con un nuovo posto, a partita non iniziata.')) leave(); });
+for (const b of document.querySelectorAll('.mode')) {
+  b.addEventListener('click', () => { ui.mode = b.dataset.mode; ui.carriageMid = null; render(); });
+}
+for (const b of document.querySelectorAll('[data-zoom]')) {
+  b.addEventListener('click', () => {
+    if (!board) return;
+    if (b.dataset.zoom === 'reset') board.reset(); else board.zoomAt(b.dataset.zoom === 'in' ? 1.3 : 1 / 1.3);
+  });
+}
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && (ui.selected || ui.carriageMid != null || ui.kills.length)) {
+    Object.assign(ui, { selected: null, carriageMid: null, kills: [] });
+    render();
+  }
+});
+
+// riserva: 7 gettoni costruiti una volta sola (il focus sopravvive ai render)
+for (const t of PATROL_TOKENS) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'token-btn';
+  b.dataset.token = t;
+  const disc = document.createElement('span');
+  disc.className = `disc ${discClass(`pat:${t}`)}`;
+  disc.textContent = t.startsWith('falso') ? 'F' : 'P';
+  const name = document.createElement('span');
+  name.textContent = tokenLabel(t);
+  b.append(disc, name, document.createElement('small'));
+  b.addEventListener('click', () => { ui.selected = ui.selected === `pat:${t}` ? null : `pat:${t}`; render(); });
+  b.addEventListener('pointerdown', e => { if (!ui.pending) board?.pressExternal(`pat:${t}`, '', e); });
+  $('reserve-tokens').appendChild(b);
+}
+
+// focus perso (elemento sparito o disabilitato): torna al pannello
+const refocus = () => setTimeout(() => {
+  const a = document.activeElement;
+  if (!a || a === document.body || a.disabled || !a.getClientRects().length) $('panel').focus();
+});
+
+// ---------- popup d'indagine ----------
+// La griglia nasce da crossSees della posizione del poliziotto, non da legal: legal si accorcia
+// a ogni tentativo e sparisce al cambio turno, mentre gli esiti devono restare leggibili.
+const invDlg = $('inv-dlg');
+function openInv(mode) {
+  const I = S.legal?.investigate;
+  if (!I || !board) return;
+  ui.inv = mode;
+  const nums = [...(board.data.crossSees[I.from] || [])].sort((a, b) => a - b);
+  ui.invDlg = { mode, color: I.color, tried: null, closing: null };
+  $('inv-title').textContent = mode === 'search' ? `Cerca indizi col poliziotto ${I.color}` : `Arresto col poliziotto ${I.color}`;
+  $('inv-hint').textContent = mode === 'search' ? 'Scegli un numero vicino al poliziotto. Al primo indizio la ricerca finisce.'
+    : 'Un solo tentativo: se Jack è lì, la partita finisce.';
+  $('inv-status').textContent = '';
+  $('inv-grid').replaceChildren(...nums.map(n => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn inv-num';
+    b.dataset.num = n;
+    const big = document.createElement('span');
+    big.textContent = n;
+    b.append(big, document.createElement('small'));
+    b.addEventListener('click', () => tryInv(n));
+    return b;
+  }));
+  invDlg.showModal();
+  render();
+}
+function tryInv(n) {
+  if (ui.invDlg.mode === 'arrest') { invDlg.close(); send({ type: 'arrest', num: n }); return; } // l'esito lo racconta il video
+  ui.invDlg.tried = n;
+  send({ type: 'search', num: n });
+}
+function renderInv() {
+  const d = ui.invDlg;
+  if (!d || !invDlg.open) return;
+  const I = S.phase === 'HUNT_POLICE_ACT' && S.turnColor === d.color ? S.legal?.investigate : null;
+  const open = I ? I[d.mode] : [];
+  const clues = S.clues || [], tried = S.searched?.[d.color] || [];
+  for (const b of $('inv-grid').children) {
+    const n = Number(b.dataset.num);
+    const hit = clues.includes(n), miss = !hit && tried.includes(n);
+    b.classList.toggle('hit', hit);
+    b.classList.toggle('miss', miss);
+    b.disabled = ui.pending || !open.includes(n);
+    b.lastChild.textContent = hit ? (n === d.tried ? '✓ Jack è passato di qui!' : '✓ Indizio già trovato') : miss ? '× Nessuna traccia' : '';
+  }
+  if (d.tried != null && tried.includes(d.tried)) {
+    $('inv-status').textContent = clues.includes(d.tried) ? `Numero ${d.tried}: Jack è passato di qui!` : `Numero ${d.tried}: nessuna traccia.`;
+  }
+  $('inv-end').disabled = !I || ui.pending;
+  // turno finito (indizio trovato o numeri esauriti): l'esito resta in vista un attimo
+  if (!I && !d.closing) d.closing = setTimeout(() => invDlg.close(), INV_CLOSE_MS);
+  const a = document.activeElement;
+  if (I && !ui.pending && (!invDlg.contains(a) || a.disabled)) (invDlg.querySelector('.inv-num:not(:disabled)') || $('inv-map')).focus();
+}
+invDlg.addEventListener('close', () => {
+  clearTimeout(ui.invDlg?.closing);
+  ui.invDlg = null;
+  refocus();
+  playNext(); // le cutscene aspettano che il popup si chiuda
+});
+on('inv-map', () => invDlg.close());
+on('inv-end', () => { invDlg.close(); send({ type: 'endAction' }); });
+
+// ---------- cutscene ----------
+// Una coda sola per video e Capo. Lo stato sotto continua ad aggiornarsi: l'overlay copre, non blocca.
+const cs = $('cutscene'), vid = $('cs-video');
+const queue = [];
+let scene = null; // { e, still, timer, outcome, autoMuted }
+let capoAnims = []; // fuori da scene: il token resta dov'è atterrato durante la dissolvenza d'uscita
+const cancelCapo = () => { capoAnims.forEach(a => a.cancel()); capoAnims = []; };
+let audioOn = pref.get(AUDIO_KEY, true);
+$('pref-cutscene').checked = pref.get(CUTSCENE_KEY, true);
+
+function takeEvents(events = []) {
+  const top = events.reduce((m, e) => Math.max(m, e.id), 0);
+  if (lastEvent === null) { lastEvent = top; return; } // primo state: niente repliche
+  for (const e of events) {
+    if (e.id <= lastEvent) continue;
+    if (e.kind === 'indizio') toast(`Il poliziotto ${e.color} trova una traccia al numero ${e.num}!`);
+    else if (VIDEO_KINDS.has(e.kind) || e.kind === 'capo') queue.push(e);
+  }
+  lastEvent = Math.max(lastEvent, top);
+  if (queue.length > 2) queue.splice(1, queue.length - 2); // arretrati: il primo e l'ultimo
+  playNext();
+}
+
+function caption(e) {
+  switch (e.kind) {
+    case 'covo': return 'Jack sparisce nella nebbia verso il suo covo…';
+    case 'omicidio': return 'Un grido squarcia la notte';
+    case 'carrozza': return 'Una carrozza sfreccia nel buio';
+    case 'lanterna': return 'Una lanterna rischiara un vicolo';
+    case 'investiga': return `Il poliziotto ${e.color} indaga…`;
+    case 'arresto': return `Il poliziotto ${e.color} tenta l'arresto al ${e.num}…`;
+    case 'capo': return S.me?.colors?.includes(e.color) ? 'Sei tu il Capo della polizia per questa notte'
+      : `Notte ${e.night} · Il poliziotto ${e.color} (${ownerOf(e.color)?.name || '?'}) è il Capo della polizia`;
+    default: return '';
+  }
+}
+const outcome = (e, still) => (e.success ? 'JACK È PRESO!' : still ? 'A vuoto.' : '…a vuoto.');
+const setCaption = t => { $('cs-caption').textContent = t; };
+
+function playNext() {
+  if (scene || !queue.length || invDlg.open) return;
+  startScene(queue.shift());
+}
+function startScene(e) {
+  const still = !$('pref-cutscene').checked || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const capo = e.kind === 'capo';
+  scene = { e, still };
+  cs.classList.remove('leaving', 'caught', 'drawn');
+  cs.classList.toggle('capo', capo);
+  cs.classList.toggle('still', still);
+  show(vid, !capo);
+  show($('cs-token'), capo);
+  show($('cs-sub'), capo);
+  setCaption(caption(e));
+  syncAudio();
+  if (!cs.open) cs.showModal();
+  if (capo) { drawCapo(scene); return; }
+  vid.poster = `/assets/video/${e.kind}.jpg`;
+  if (still) { stillFrame(scene); return; }
+  vid.src = `/assets/video/${e.kind}.mp4`;
+  scene.timer = setTimeout(endScene, GUARD_MS);
+  playVideo(scene);
+}
+// poster fermo con la didascalia: cutscene spente, movimento ridotto o video non riproducibile
+function stillFrame(sc) {
+  clearTimeout(sc.timer);
+  sc.still = true;
+  vid.removeAttribute('src');
+  vid.load();
+  if (sc.e.kind === 'arresto') { setCaption(`${caption(sc.e)} ${outcome(sc.e, true)}`); cs.classList.toggle('caught', !!sc.e.success); }
+  sc.timer = setTimeout(endScene, STILL_MS);
+}
+async function playVideo(sc) {
+  vid.muted = !audioOn;
+  try { await vid.play(); return; } catch (err) {
+    if (scene !== sc) return; // saltata nel frattempo (AbortError)
+    if (err.name !== 'NotAllowedError' || vid.muted) { stillFrame(sc); return; }
+  }
+  sc.autoMuted = true; // autoplay con audio bloccato: riprova muto
+  vid.muted = true;
+  syncAudio();
+  try { await vid.play(); } catch { if (scene === sc) stillFrame(sc); }
+}
+// rettangolo a schermo di un elemento, solo se è davvero in vista
+function onScreen(el) {
+  const r = el?.getBoundingClientRect();
+  return r && r.width && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth ? r : null;
+}
+// Capo: dalla tavola verso lo schermo, giro a moneta, ritorno al suo posto (o al segno Capo del pannello).
+// Solo transform e opacity, via WAAPI; il tab nascosto o il movimento ridotto passano dal fermo immagine.
+function drawCapo(sc) {
+  const box = $('cs-token'), img = box.firstElementChild, c = sc.e.color;
+  box.className = `cs-token c-${c}`;
+  img.src = TOKEN_SRC(`poliziotto-${c}`);
+  if (sc.still) { cs.classList.add('drawn'); sc.timer = setTimeout(endScene, STILL_MS); return; }
+  const pos = S.police?.[c];
+  const from = pos != null ? onScreen(document.querySelector(`[data-piece="pol:${c}"]`) || document.querySelector(`[data-node="${pos}"]`)) : null;
+  const to = from || onScreen(document.querySelector('#police-seq .chief .disc'));
+  const home = box.getBoundingClientRect(); // al centro, senza transform
+  const at = r => (r ? `translate(${r.left + r.width / 2 - home.left - home.width / 2}px, ${r.top + r.height / 2 - home.top - home.height / 2}px) scale(${Math.max(r.width, 20) / home.width})` : 'scale(0.6)');
+  cancelCapo();
+  capoAnims = [
+    box.animate([{ transform: at(from), opacity: from ? 1 : 0 }, { transform: 'none', opacity: 1 }],
+      { duration: CAPO_IN_MS, easing: EASE_OUT, fill: 'both' }),
+    img.animate([{ transform: 'rotateY(0deg)' }, { transform: `rotateY(${CAPO_TURNS * 360}deg)` }],
+      { duration: CAPO_FLIP_MS, delay: CAPO_IN_MS, easing: EASE_OUT, fill: 'both' }),
+  ];
+  sc.timer = setTimeout(() => {
+    cs.classList.add('drawn'); // il testo arriva mentre la moneta rallenta
+    sc.timer = setTimeout(() => {
+      cs.classList.remove('drawn');
+      capoAnims.push(box.animate([{ transform: 'none', opacity: 1 }, { transform: at(to), opacity: to ? 1 : 0 }],
+        { duration: CAPO_OUT_MS, easing: EASE_IN_OUT, fill: 'forwards' }));
+      sc.timer = setTimeout(endScene, CAPO_OUT_MS);
+    }, CAPO_FLIP_MS * 0.4 + CAPO_HOLD_MS);
+  }, CAPO_IN_MS + CAPO_FLIP_MS * 0.6);
+}
+function showOutcome() {
+  clearTimeout(scene.timer);
+  scene.outcome = true;
+  vid.pause();
+  setCaption(outcome(scene.e));
+  cs.classList.toggle('caught', !!scene.e.success);
+  scene.timer = setTimeout(endScene, OUTCOME_MS);
+}
+function skip() {
+  if (!scene) return;
+  if (scene.e.kind === 'arresto' && !scene.still && !scene.outcome) showOutcome(); // l'esito non si salta
+  else endScene();
+}
+function stopScene() {
+  clearTimeout(scene.timer);
+  scene = null;
+}
+function endScene() {
+  if (!scene) return;
+  stopScene();
+  vid.pause();
+  if (queue.length && !invDlg.open) { startScene(queue.shift()); return; } // la successiva senza richiudere
+  cs.classList.add('leaving');
+  setTimeout(() => { if (!scene && cs.open) cs.close(); }, FADE_MS);
+}
+vid.addEventListener('ended', () => {
+  if (!scene || scene.still) return;
+  if (scene.e.kind === 'arresto' && !scene.outcome) showOutcome(); else endScene();
+});
+vid.addEventListener('error', () => { if (scene && !scene.still && vid.getAttribute('src')) stillFrame(scene); });
+cs.addEventListener('cancel', e => { e.preventDefault(); skip(); }); // Esc
+cs.addEventListener('click', e => { if (!e.target.closest('.cs-controls')) skip(); });
+cs.addEventListener('close', () => {
+  if (scene) stopScene(); // chiuso dal browser
+  cancelCapo();
+  cs.classList.remove('leaving');
+  vid.removeAttribute('src');
+  vid.load();
+  refocus();
+  render(); // il finale di partita aspettava la coda
+  playNext();
+});
+
+function syncAudio() {
+  const sounding = audioOn && !scene?.autoMuted;
+  for (const b of [$('pref-audio'), $('cs-audio')]) {
+    b.setAttribute('aria-pressed', sounding);
+    b.querySelector('.ico').textContent = sounding ? '🔊' : '🔇';
+  }
+  const lbl = $('cs-audio').querySelector('.lbl');
+  lbl.textContent = scene?.autoMuted ? 'Tocca per l\'audio' : 'Audio';
+  lbl.classList.toggle('sr', !scene?.autoMuted);
+}
+function toggleAudio() {
+  audioOn = scene?.autoMuted ? true : !audioOn; // "tocca per l'audio" accende, non spegne
+  pref.set(AUDIO_KEY, audioOn);
+  if (scene) { scene.autoMuted = false; vid.muted = !audioOn; }
+  syncAudio();
+}
+on('cs-skip', skip);
+on('cs-audio', toggleAudio);
+on('pref-audio', toggleAudio);
+$('pref-cutscene').addEventListener('change', e => pref.set(CUTSCENE_KEY, e.target.checked));
+syncAudio();
+
+// ---------- avvio ----------
+fetch('/api/board')
+  .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+  .then(data => {
+    board = createBoard($('board'), data, hooks);
+    board.data = data;
+    render();
+  })
+  .catch(() => toast('Impossibile caricare la plancia. Ricarica la pagina.'));

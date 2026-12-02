@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Whitechapel</title>
+  <meta name="description" content="Gioco da tavolo online di deduzione a movimento nascosto: Jack contro la polizia, Whitechapel 1888.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IM+Fell+English+SC&family=IM+Fell+English:ital@0;1&family=Alegreya+Sans:wght@400;500;700&display=swap">
+  <link rel="preload" as="image" href="/assets/fondo.webp">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#panel">Vai al pannello di gioco</a>
+
+  <!-- Ingresso -->
+  <section id="screen-entry" class="screen sheet-screen" hidden>
+    <div class="sheet">
+      <h1>Whitechapel</h1>
+      <p class="lede">Londra, 1888. Uno di voi è Jack. Gli altri danno la caccia nella nebbia.</p>
+      <form id="form-create" class="stack" novalidate>
+        <label for="in-name">Il tuo nome</label>
+        <input id="in-name" name="name" maxlength="20" autocomplete="nickname" required>
+        <p id="err-name" class="field-error" role="alert"></p>
+        <button class="btn primary" type="submit">Crea stanza</button>
+      </form>
+      <form id="form-join" class="stack join" novalidate>
+        <label for="in-code">Codice della stanza</label>
+        <div class="row">
+          <input id="in-code" name="code" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+          <button class="btn" type="submit">Entra con codice</button>
+        </div>
+        <p id="err-code" class="field-error" role="alert"></p>
+      </form>
+    </div>
+  </section>
+
+  <!-- Sala d'attesa -->
+  <section id="screen-lobby" class="screen sheet-screen" hidden>
+    <div class="sheet wide">
+      <h1>Sala d'attesa</h1>
+      <p class="lede">Stanza <strong id="lobby-code" class="code"></strong>. Servono un Jack e almeno un poliziotto, da 2 a 6 giocatori.</p>
+      <div class="invite">
+        <label for="invite-link">Link d'invito</label>
+        <div class="row">
+          <input id="invite-link" readonly>
+          <button id="btn-copy" class="btn" type="button">Copia</button>
+        </div>
+      </div>
+      <ol id="seats" class="seats"></ol>
+      <fieldset class="roles">
+        <legend>Il tuo ruolo</legend>
+        <button id="role-jack" class="btn role" type="button" aria-pressed="false">Jack lo Squartatore</button>
+        <button id="role-police" class="btn role" type="button" aria-pressed="false">Polizia</button>
+      </fieldset>
+      <button id="btn-start" class="btn primary" type="button">Avvia la partita</button>
+      <p id="start-hint" class="hint"></p>
+      <button id="exit-lobby" class="btn ghost" type="button">Esci dalla stanza</button>
+    </div>
+  </section>
+
+  <!-- Tavolo -->
+  <main id="screen-game" class="screen table" hidden>
+    <div class="board-wrap">
+      <svg id="board" viewBox="0 0 1586 992" preserveAspectRatio="xMidYMid meet" tabindex="0"
+           role="application" aria-label="Plancia di Whitechapel. Più e meno per lo zoom, frecce per spostarsi."></svg>
+      <div class="zoom" role="group" aria-label="Zoom">
+        <button class="btn icon" type="button" data-zoom="in" aria-label="Ingrandisci">+</button>
+        <button class="btn icon" type="button" data-zoom="out" aria-label="Riduci">&minus;</button>
+        <button class="btn icon" type="button" data-zoom="reset" aria-label="Vista intera">&#8634;</button>
+      </div>
+      <div class="prefs" role="group" aria-label="Cutscene">
+        <button id="pref-audio" class="btn icon" type="button" aria-pressed="true"><span class="ico" aria-hidden="true">🔊</span><span class="sr">Audio delle cutscene</span></button>
+        <label class="btn check"><input id="pref-cutscene" type="checkbox" checked> Cutscene</label>
+      </div>
+      <p id="net" class="net" role="status" hidden>Connessione persa. Riconnessione in corso…</p>
+    </div>
+
+    <aside id="panel" class="panel" tabindex="-1">
+      <header class="status">
+        <span id="st-night"></span>
+        <span id="st-hour"></span>
+        <span id="st-moves"></span>
+      </header>
+
+      <section class="turn" aria-live="polite">
+        <h2 id="turn-title"></h2>
+        <p id="turn-hint"></p>
+      </section>
+
+      <section id="actions" class="actions">
+        <button id="a-wait" class="btn" type="button" hidden>Attendi</button>
+        <button id="a-kill-reset" class="btn ghost" type="button" hidden>Annulla scelta</button>
+        <button id="a-peek-skip" class="btn" type="button" hidden>Non scoprire nulla</button>
+        <button id="a-stay" class="btn" type="button" hidden>Resta fermo</button>
+        <button id="a-carriage-reset" class="btn ghost" type="button" hidden>Annulla tappa</button>
+        <button id="a-next" class="btn primary" type="button" hidden>Prossima notte</button>
+      </section>
+
+      <!-- Riserva pattuglie (solo polizia) -->
+      <section id="reserve" class="box" hidden>
+        <h3>Pattuglie</h3>
+        <p class="hint">Trascina i gettoni sugli incroci evidenziati. Riportali qui per ritirarli.</p>
+        <div id="reserve-tokens" class="reserve"></div>
+        <button id="a-confirm-patrols" class="btn primary" type="button">Conferma pattuglie</button>
+      </section>
+
+      <!-- Turni della polizia: prima si muovono tutti, poi indagano nello stesso ordine -->
+      <section id="police-turns" class="box" hidden>
+        <h3>Poliziotti</h3>
+        <ol id="police-seq" class="police-seq"></ol>
+        <div id="investigate" class="stack" hidden>
+          <button id="a-investigate" class="btn primary" type="button" aria-expanded="false" aria-describedby="inv-why">INVESTIGARE</button>
+          <p id="inv-why" class="hint"></p>
+          <div id="inv-choices" class="row" hidden>
+            <button id="a-search" class="btn" type="button">Cerca indizi</button>
+            <button id="a-arrest" class="btn danger" type="button">Arresto</button>
+          </div>
+          <button id="a-end" class="btn ghost" type="button" hidden>Termina</button>
+        </div>
+      </section>
+
+      <!-- Schermata riservata di Jack -->
+      <section id="jack" class="box private" hidden aria-label="Schermata riservata di Jack">
+        <h3>Solo per i tuoi occhi</h3>
+        <div class="row">
+          <button id="a-place" class="btn primary" type="button">POSIZIONA</button>
+          <button id="a-reveal" class="btn primary" type="button">RIVELA</button>
+        </div>
+        <div class="modes" role="group" aria-label="Modo di movimento">
+          <button class="mode" type="button" data-mode="foot" aria-pressed="true">
+            <img src="/assets/token/jack.webp" alt="" width="44" height="44"><span>A piedi</span>
+          </button>
+          <button class="mode" type="button" data-mode="carriage" aria-pressed="false">
+            <img src="/assets/token/carrozza.webp" alt="" width="44" height="44"><span>Carrozza <b id="n-carriage"></b></span>
+          </button>
+          <button class="mode" type="button" data-mode="lantern" aria-pressed="false">
+            <img src="/assets/token/lanterna.webp" alt="" width="44" height="44"><span>Lanterna <b id="n-lantern"></b></span>
+          </button>
+        </div>
+        <dl class="notebook">
+          <dt>Covo</dt><dd id="jk-hideout">non scelto</dd>
+          <dt>Taccuino <span id="jk-count"></span></dt><dd id="jk-notebook">vuoto</dd>
+        </dl>
+        <ol id="jk-history" class="history"></ol>
+      </section>
+
+      <!-- Alternativa da tastiera al trascinamento -->
+      <section id="kbd" class="box" hidden>
+        <h3>Azione da tastiera</h3>
+        <div class="row">
+          <label class="sr" for="kbd-piece">Pedina</label>
+          <select id="kbd-piece" hidden></select>
+          <label class="sr" for="kbd-target">Destinazione</label>
+          <select id="kbd-target"></select>
+          <button id="kbd-go" class="btn" type="button">Esegui</button>
+        </div>
+      </section>
+
+      <section class="box">
+        <h3>Al tavolo</h3>
+        <ul id="players" class="players"></ul>
+        <button id="exit-game" class="btn ghost" type="button">Esci dalla stanza</button>
+      </section>
+
+      <section class="box">
+        <h3>Registro</h3>
+        <ol id="log" class="log" role="log"></ol>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="final" aria-labelledby="final-title">
+    <h2 id="final-title"></h2>
+    <p id="final-reason"></p>
+    <h3>Il percorso di Jack</h3>
+    <p id="final-hideout"></p>
+    <ol id="final-path" class="history"></ol>
+    <div class="row">
+      <button id="final-close" class="btn" type="button">Guarda la plancia</button>
+      <button id="final-new" class="btn primary" type="button">Nuova partita</button>
+    </div>
+  </dialog>
+
+  <dialog id="inv-dlg" aria-labelledby="inv-title" aria-describedby="inv-hint">
+    <h2 id="inv-title"></h2>
+    <p id="inv-hint" class="hint"></p>
+    <div id="inv-grid" class="inv-grid"></div>
+    <p id="inv-status" class="inv-status" role="status"></p>
+    <div class="row">
+      <button id="inv-map" class="btn ghost" type="button">Scegli sulla mappa</button>
+      <button id="inv-end" class="btn" type="button">Termina</button>
+    </div>
+  </dialog>
+
+  <dialog id="cutscene" class="cutscene" aria-labelledby="cs-caption">
+    <video id="cs-video" playsinline preload="auto" aria-hidden="true"></video>
+    <div id="cs-token" class="cs-token" hidden><img alt="" width="160" height="160"></div>
+    <p id="cs-caption" class="cs-caption" aria-live="polite"></p>
+    <p id="cs-sub" class="cs-sub" hidden>Muove e indaga per primo</p>
+    <div class="cs-controls">
+      <button id="cs-audio" class="btn" type="button" aria-pressed="true"><span class="ico" aria-hidden="true">🔊</span> <span class="lbl sr">Audio</span></button>
+      <button id="cs-skip" class="btn primary" type="button" autofocus>Salta ▸▸</button>
+    </div>
+  </dialog>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
