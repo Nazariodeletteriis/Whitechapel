@@ -418,10 +418,10 @@ function turnText() {
   const c = S.turnColor, owner = c && ownerOf(c);
   const mine = owner && owner.id === me.id;
   switch (ph) {
-    case 'HIDEOUT': return isJack() ? ['Scegli il covo', 'Clicca uno dei numeri che lampeggiano. Solo tu lo vedrai.'] : ['Jack sta scegliendo il covo', `${jackName} sceglie in segreto dove nascondersi.`];
-    case 'WOMEN_PLACE': return isJack() ? ['Posiziona le donne', 'Premi POSIZIONA per mettere le donne coperte sui numeri rossi.'] : ['Ora tocca a Jack', `${jackName} posiziona le donne coperte.`];
+    case 'HIDEOUT': return isJack() ? ['Scegli il covo', 'Scegli uno dei numeri evidenziati. Solo tu vedrai la posizione del covo.'] : ['Jack sta scegliendo il covo', `${jackName} sceglie in segreto dove nascondersi.`];
+    case 'WOMEN_PLACE': return isJack() ? ['Posiziona le donne', 'Premi Posiziona per mettere le donne coperte sui numeri rossi.'] : ['Ora tocca a Jack', `${jackName} posiziona le donne coperte.`];
     case 'PATROL_PLACE': return isPolice() ? ['Disponete le pattuglie', 'Trascina i 7 gettoni sugli incroci evidenziati, poi premi Conferma pattuglie.'] : ['Ora tocca alla polizia', 'La polizia dispone le pattuglie coperte.'];
-    case 'WOMEN_REVEAL': return isJack() ? ['Rivela le vittime', 'Premi RIVELA: le donne marcate diventano pedine bianche.'] : ['Ora tocca a Jack', `${jackName} sta per rivelare le potenziali vittime.`];
+    case 'WOMEN_REVEAL': return isJack() ? ['Rivela le vittime', 'Premi Rivela: le donne marcate diventano pedine bianche.'] : ['Ora tocca a Jack', `${jackName} sta per rivelare le potenziali vittime.`];
     case 'CRIME': {
       if (!isJack()) return ['Jack decide', `Ora ${ROMAN[S.hour - 1]}. ${jackName} colpisce o attende.`];
       const n = S.legal?.killCount || 1;
@@ -431,7 +431,7 @@ function turnText() {
     case 'WOMEN_MOVE': return isPolice() ? ['Spostate le pedine bianche', 'Trascina ogni pedina bianca su un numero adiacente libero, una volta ciascuna.'] : ['Ora tocca alla polizia', 'La polizia sposta le pedine bianche.'];
     case 'PATROL_PEEK': return isJack() ? ['Scopri una pattuglia', 'Clicca una pattuglia coperta per vedere se è vera, oppure salta.'] : ['Ora tocca a Jack', `${jackName} può scoprire una pattuglia.`];
     case 'HUNT_JACK': {
-      if (!isJack()) return ['Jack si muove nell\'ombra', 'Attendete la sua mossa segreta.'];
+      if (!isJack()) return ['Jack si muove nell\'ombra', 'Attendete che Jack completi la sua mossa segreta.'];
       const how = ui.mode === 'carriage' ? (ui.carriageMid == null ? 'Carrozza: scegli la tappa intermedia.' : `Carrozza: tappa ${ui.carriageMid}, ora scegli l'arrivo.`)
         : ui.mode === 'lantern' ? 'Lanterna: attraversa l\'isolato fino a un numero sul suo bordo.' : 'A piedi: un numero vicino. Torna al covo per vincere la notte.';
       return ['Muovi Jack', `Trascina Jack, oppure tocca Jack e poi la destinazione. ${how}`];
@@ -446,10 +446,18 @@ function turnText() {
 
 function renderPanel(it) {
   const L = S.legal || {};
+  // testata: La Cronaca Nera per Jack, La Gazzetta di Whitechapel per la polizia
+  const paper = isJack() ? 'jack' : 'police';
+  if ($('engraving').dataset.paper !== paper) {
+    $('engraving').dataset.paper = paper;
+    $('engraving').src = `/assets/pannello/incisione-${paper}.webp`;
+    $('masthead').textContent = isJack() ? 'La Cronaca Nera' : 'La Gazzetta di Whitechapel';
+    $('edition').textContent = isJack() ? 'Taccuino di Jack' : 'Bollettino di polizia';
+  }
   // a NIGHT_END il server ha già avanzato `night`
-  $('st-night').textContent = S.phase === 'NIGHT_END' ? `Notte ${S.night - 1} conclusa` : `Notte ${S.night} di 4`;
-  $('st-hour').textContent = `Ora ${ROMAN[(S.hour || 1) - 1]}`;
-  $('st-moves').textContent = `Mosse ${S.movesUsed}/${MAX_MOVES}`;
+  $('st-night').textContent = S.phase === 'NIGHT_END' ? `${S.night - 1} conclusa` : `${S.night} di 4`;
+  $('st-hour').textContent = ROMAN[(S.hour || 1) - 1];
+  $('st-moves').textContent = `${S.movesUsed}/${MAX_MOVES}`;
   const [title, hint] = turnText();
   $('turn-title').textContent = title;
   $('turn-hint').textContent = hint;
@@ -502,13 +510,17 @@ function renderPanel(it) {
     $('police-seq').replaceChildren(...S.order.map((c, i) => {
       const li = document.createElement('li');
       li.className = [i === now && 'now', c === S.chief && 'chief'].filter(Boolean).join(' ');
-      const disc = document.createElement('span');
-      disc.className = `disc c-${c}`;
-      const name = document.createElement('span');
-      name.textContent = tokenLabel(c) + (c === S.chief ? ' ★ Capo' : '');
+      if (i === now) li.setAttribute('aria-current', 'step');
+      const img = document.createElement('img'); // il colore è già nel nome: miniatura decorativa
+      img.src = TOKEN_SRC(`poliziotto-${c}`);
+      img.alt = '';
+      img.width = img.height = 26;
+      const name = document.createElement(c === S.chief ? 'strong' : 'span');
+      name.textContent = tokenLabel(c) + (c === S.chief ? ' · Capo' : '');
       const st = document.createElement('small');
-      if (hunt) st.textContent = i < now ? (act ? '✓ indagato' : '✓ mosso') : i === now ? 'in corso' : act ? '✓ mosso' : 'in attesa';
-      li.append(disc, name, st);
+      st.className = 'stamp-small';
+      if (hunt) st.textContent = i < now ? (act ? 'Ha indagato' : 'Mosso') : i === now ? 'In corso' : act ? 'Mosso' : 'In attesa';
+      li.append(img, name, st);
       return li;
     }));
   }
@@ -536,9 +548,14 @@ function renderPanel(it) {
     const li = document.createElement('li');
     const turn = (p.role === 'jack' && ['HUNT_JACK', 'HIDEOUT', 'WOMEN_PLACE', 'WOMEN_REVEAL', 'CRIME', 'PATROL_PEEK'].includes(S.phase))
       || (S.turnColor && p.colors?.includes(S.turnColor));
-    li.className = (p.connected ? '' : 'off') + (turn ? ' turn' : '');
+    li.className = (p.connected ? '' : 'off') + (turn ? ' now' : '');
+    const name = document.createElement(p.connected ? 'strong' : 'span');
+    name.textContent = `${p.name}${p.id === S.me?.id ? ' (tu)' : ''}`;
+    const st = document.createElement('small');
+    st.className = 'stamp-small';
     const role = p.role === 'jack' ? 'Jack' : `Polizia: ${(p.colors || []).join(', ')}`;
-    li.textContent = `${p.name}${p.id === S.me?.id ? ' (tu)' : ''}, ${role}${p.connected ? '' : ', disconnesso'}`;
+    st.textContent = [role, turn && 'in corso', !p.connected && 'disconnesso'].filter(Boolean).join(' · ');
+    li.append(name, ' ', st); // lo spazio tiene separati nome e ruolo per i lettori di schermo
     return li;
   }));
 
@@ -566,13 +583,14 @@ function renderKeyboard(it) {
     kbdSig = sig;
     const opt = (value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; return o; };
     const ps = $('kbd-piece');
-    show(ps, pieces.length > 0);
+    show($('kbd-piece-field'), pieces.length > 0);
     ps.replaceChildren(opt('', 'Scegli la pedina'), ...pieces.map(k => opt(k, pieceTitle(k))));
     ps.value = ui.selected && pieces.includes(ui.selected) ? ui.selected : '';
     const ts = $('kbd-target');
     ts.replaceChildren(opt('', targets.length ? 'Scegli la destinazione' : 'Prima scegli la pedina'), ...targets.map(n => opt(String(n), nodeLabel(n))));
     ts.value = ui.kbdTarget != null && targets.includes(ui.kbdTarget) ? String(ui.kbdTarget) : '';
   }
+  $('kbd-target').disabled = !targets.length; // senza pedina scelta non ci sono destinazioni
   $('kbd-go').disabled = ui.pending || !$('kbd-target').value;
 }
 $('kbd-piece').addEventListener('change', e => { ui.selected = e.target.value || null; render(); });
@@ -610,7 +628,7 @@ function renderBoard(it) {
     if (!q) return;
     pieceAt.set(key, n);
     const cls = [extra.cls, it.movable.has(key) && 'movable', ui.selected === key && 'selected',
-      ui.optimistic?.key === key && 'pending', board.isDragging() && ui.selected === key && 'lifted', ui.dropped === key && 'no-anim'];
+      ui.optimistic?.key === key && 'pending', it.targets.has(n) && !it.movable.has(key) && 'on-target', board.isDragging() && ui.selected === key && 'lifted', ui.dropped === key && 'no-anim'];
     P.push({ key, x: q.x, y: q.y, src, title, label: extra.label, cls: cls.filter(Boolean).join(' ') });
   };
 
@@ -640,7 +658,12 @@ function renderBoard(it) {
     inv,
     slot: !isPolice() && S.patrolSlots ? S.patrolSlots : [],
     'kbd-focus': ui.kbdTarget != null ? [ui.kbdTarget] : [],
+    target: [...it.targets.keys()],
   });
+  // puntatore dei bersagli: coltello sulla vittima, lente e manette nell'indagine; attesa se non puoi agire
+  const svg = $('board');
+  svg.dataset.clic = S.phase === 'CRIME' ? 'coltello' : ui.inv === 'search' ? 'lente' : ui.inv === 'arrest' ? 'arresto' : '';
+  svg.classList.toggle('waiting', !Object.keys(L).length && S.phase !== 'GAME_OVER');
 
   const data = board.data;
   board.setMarks(mk => {
@@ -709,6 +732,9 @@ function renderFinal() {
 // ---------- render principale ----------
 function render() {
   if (!S) return;
+  // puntatori del ruolo: dalla scelta del ruolo in sala d'attesa in poi (prima resta quello di sistema)
+  document.body.classList.toggle('role-jack', S.me?.role === 'jack');
+  document.body.classList.toggle('role-police', S.me?.role === 'police');
   if (S.phase === 'LOBBY') { screen('lobby'); renderLobby(); return; }
   if (pickDlg.open) pickDlg.close(); // partita avviata mentre sceglieva
   screen('game');
@@ -802,6 +828,7 @@ function openInv(mode) {
   ui.inv = mode;
   const nums = [...(board.data.crossSees[I.from] || [])].sort((a, b) => a - b);
   ui.invDlg = { mode, color: I.color, tried: null, closing: null };
+  invDlg.dataset.mode = mode;
   $('inv-title').textContent = mode === 'search' ? `Cerca indizi col poliziotto ${I.color}` : `Arresto col poliziotto ${I.color}`;
   $('inv-hint').textContent = mode === 'search' ? 'Scegli un numero vicino al poliziotto. Al primo indizio la ricerca finisce.'
     : 'Un solo tentativo: se Jack è lì, la partita finisce.';
@@ -1028,7 +1055,7 @@ function drawCapo(sc) {
   if (sc.still) { cs.classList.add('drawn'); sc.timer = setTimeout(endScene, STILL_MS); return; }
   const pos = S.police?.[c];
   const from = pos != null ? onScreen(document.querySelector(`[data-piece="pol:${c}"]`) || document.querySelector(`[data-node="${pos}"]`)) : null;
-  const to = from || onScreen(document.querySelector('#police-seq .chief .disc'));
+  const to = from || onScreen(document.querySelector('#police-seq .chief img'));
   const home = box.getBoundingClientRect(); // al centro, senza transform
   const at = r => (r ? `translate(${r.left + r.width / 2 - home.left - home.width / 2}px, ${r.top + r.height / 2 - home.top - home.height / 2}px) scale(${Math.max(r.width, 20) / home.width})` : 'scale(0.6)');
   cancelCapo();

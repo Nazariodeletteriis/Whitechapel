@@ -95,6 +95,8 @@ export function createBoard(svg, data, hooks) {
   // ---- puntatori: tap, pan, pizzico, drag ----
   const pointers = new Map();
   let press = null, drag = null, pinch = null;
+  // mano chiusa durante drag e pan, vietato sopra un rilascio non valido (vedi style.css)
+  const grabbing = on => { document.body.classList.toggle('dragging', on); if (!on) document.body.classList.remove('drop-bad'); };
 
   function startDrag(key, src, e) {
     const size = TOKEN * pxPerUnit();
@@ -104,6 +106,7 @@ export function createBoard(svg, data, hooks) {
     ghost.style.width = ghost.style.height = `${Math.max(40, size)}px`;
     document.body.appendChild(ghost);
     drag = { key, id: e.pointerId, ghost, over: undefined };
+    grabbing(true);
     piecesG.querySelector(`[data-piece="${CSS.escape(key)}"]`)?.classList.add('lifted');
     hooks.onDragStart(key);
     moveDrag(e);
@@ -118,10 +121,12 @@ export function createBoard(svg, data, hooks) {
       if (node != null) nodeEl.get(node)?.classList.add(ok ? 'hover-ok' : 'hover-bad');
       drag.ghost.classList.toggle('ok', ok);
       drag.ghost.classList.toggle('bad', node != null && !ok);
+      document.body.classList.toggle('drop-bad', node != null && !ok);
     }
   }
   function endDrag(e, cancelled) {
     const d = drag; drag = null;
+    grabbing(false);
     d.ghost.remove();
     if (d.over != null) nodeEl.get(d.over)?.classList.remove('hover-ok', 'hover-bad');
     piecesG.querySelector('.lifted')?.classList.remove('lifted');
@@ -164,6 +169,7 @@ export function createBoard(svg, data, hooks) {
       if (press.key && hooks.canDrag(press.key)) { startDrag(press.key, press.src, e); return; }
       if (press.external) { press = null; return; }
       press.last = rootPt(press.x, press.y);
+      grabbing(true); // pan
     }
     const p = rootPt(e.clientX, e.clientY);
     t.x += p.x - press.last.x; t.y += p.y - press.last.y;
@@ -179,6 +185,7 @@ export function createBoard(svg, data, hooks) {
       hooks.onTap(press.key, e.clientX, e.clientY);
     }
     if (press && e.pointerId === press.id) press = null;
+    if (!pointers.size) grabbing(false); // fine del pan (anche dopo un pizzico)
   };
   window.addEventListener('pointerup', up);
   window.addEventListener('pointercancel', up);

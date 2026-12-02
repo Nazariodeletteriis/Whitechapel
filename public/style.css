@@ -44,7 +44,7 @@ h3 { font-size: 1.05rem; letter-spacing: 0.02em; color: var(--ink-2); margin-bot
   border-radius: var(--radius);
   background: var(--paper-2);
   color: var(--ink);
-  cursor: pointer;
+  cursor: var(--cur-clic, pointer);
   transition: transform 120ms var(--ease-out), background-color 150ms ease;
   touch-action: manipulation;
 }
@@ -53,7 +53,7 @@ h3 { font-size: 1.05rem; letter-spacing: 0.02em; color: var(--ink-2); margin-bot
 .btn.danger { border-color: var(--blood); color: var(--blood); }
 .btn.ghost { background: transparent; }
 .btn[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
-.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn:disabled { opacity: 0.45; cursor: var(--cur-vietato, not-allowed); }
 .btn.icon { width: 44px; padding: 0; font-size: 1.3rem; }
 @media (hover: hover) and (pointer: fine) {
   .btn:not([aria-pressed="true"]):hover:not(:disabled) { background: var(--paper-3); }
@@ -74,7 +74,6 @@ input, select {
 label { font-weight: 700; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .row input, .row select { flex: 1; }
-#kbd select { flex: 1 1 100%; }
 .stack { display: grid; gap: 6px; }
 .field-error { color: var(--blood); margin: 0; min-height: 1.5em; font-weight: 500; }
 .hint { color: var(--ink-2); margin: 4px 0 0; }
@@ -145,66 +144,224 @@ label { font-weight: 700; }
   margin: 0; padding: 8px 14px; background: var(--blood); color: #fbf3e2; border-radius: var(--radius); font-weight: 700;
 }
 
-.panel {
-  background: var(--paper);
+/* ---------- pannello di partita: una pagina di giornale del 1888 ----------
+   Jack legge La Cronaca Nera (carta ocra, rosso ossido), la polizia La Gazzetta di Whitechapel
+   (carta avorio, verde inchiostro). Palette e misure da riferimenti-visivi/.../anteprima.css. */
+#panel {
+  --ink: #271a13; --muted: #553a2b; /* anteprima #614534: scurito per 4.5:1 sulla grana */ --accent: #6d281f; --accent-hover: #82382a;
+  --paper: #e7cda5; --raised: #efdab7; --rule: #72523b; --line: #9c7d61; --mark: #6d281f;
+  --texture: url('/assets/pannello/sfondo-jack.webp');
+  --veil: rgb(231 205 165 / 0.44); /* la carta sopra la texture: grana al 56% */
+  --masthead: 'UnifrakturMaguntia', 'Old English Text MT', serif;
+  --news: 'Old Standard TT', 'Times New Roman', serif;
+  container-type: inline-size;
   overflow-y: auto;
-  padding: 16px 18px 32px;
-  display: grid;
-  gap: 16px;
-  align-content: start;
-  border-left: 3px solid var(--ink);
+  overflow-wrap: anywhere;
+  display: grid; gap: 18px; align-content: start;
+  padding: 18px 20px 32px;
+  font: 0.97rem/1.45 var(--news);
+  color: var(--ink);
+  border-left: 3px solid #17110e;
+  /* la carta sta sul pannello stesso: un ::before assoluto scorrerebbe via col contenuto */
+  background-color: var(--paper);
+  background-image: linear-gradient(90deg, #7d4a2d37, transparent 7%, transparent 93%, #69462c36),
+    linear-gradient(var(--veil), var(--veil)), var(--texture);
+  background-size: auto, auto, 115% 110%; /* i bordi strappati della texture restano fuori */
+  background-position: center;
+  background-blend-mode: normal, normal, multiply;
 }
-.status { display: flex; gap: 14px; flex-wrap: wrap; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink-2); }
-.turn h2 { font-size: 1.6rem; color: var(--blood); }
-.turn p { margin: 4px 0 0; }
-.actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.actions:not(:has(> :not([hidden]))) { display: none; }
-.box { border-top: 1px solid var(--paper-3); padding-top: 12px; display: grid; gap: 10px; }
-.box.private { background: var(--ink); color: var(--paper); padding: 14px; border: 0; border-radius: var(--radius); }
-.box.private h3 { color: var(--gold); }
-.box.private .btn { border-color: var(--paper-3); }
+.role-police #panel {
+  --ink: #20201b; --muted: #404133; /* anteprima #4d4e3e */ --accent: #344435; --accent-hover: #465847;
+  --paper: #ded3b6; --raised: #eee3c9; --rule: #636752; --line: #938b70; --mark: #712d24;
+  --texture: url('/assets/pannello/sfondo-polizia.webp');
+  --veil: rgb(222 211 182 / 0.35);
+}
+#panel :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+#panel :where(.edition-line, .edition, dt, .field label, .stamp, .stamp-small) {
+  font: 800 0.68rem/1.25 var(--sans); letter-spacing: 0.13em; text-transform: uppercase;
+}
 
-.modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+/* testata */
+.cover { text-align: center; }
+.cover p { margin: 0; }
+.edition-line { display: grid; grid-template-columns: repeat(3, 1fr); padding: 5px 0 4px; border-block: 4px double var(--ink); }
+.edition-line span:first-child { text-align: left; }
+.edition-line span:last-child { text-align: right; }
+#panel .masthead { margin-top: 10px; font: 400 clamp(1.9rem, 13.6cqi, 3.6rem)/1.02 var(--masthead); text-wrap: balance; overflow-wrap: normal; }
+/* UnifrakturMaguntia: "La Gazzetta di Whitechapel" è largo 10,64 em, a 9,2cqi sta su una riga */
+.role-police #panel .masthead { font-size: clamp(1.2rem, 9.2cqi, 3rem); line-height: 1.1; }
+#panel .edition { margin: 7px 0 9px; color: var(--accent); }
+.edition::before { content: '❖' / ''; margin-right: 0.6em; }
+.edition::after { content: '❖' / ''; margin-left: 0.6em; }
+.engraving {
+  display: block; width: 100%; height: auto; aspect-ratio: 2.45; object-fit: cover; object-position: center 54%;
+  padding: 2px; border: 1px solid var(--ink); background: var(--raised); mix-blend-mode: multiply;
+}
+.status { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 9px 0 0; padding: 5px 0; border-block: 3px double var(--ink); }
+.status div + div { border-left: 1px solid var(--line); }
+#panel .status dt { color: var(--muted); }
+.status dd { margin: 1px 0 0; font: 700 1.1rem/1.1 var(--news); font-variant-numeric: tabular-nums; }
+
+/* il turno è il titolo di prima pagina */
+#panel .turn h2 { font: 700 1.75rem/1.02 var(--news); letter-spacing: -0.02em; color: var(--ink); text-wrap: balance; }
+#panel .turn p { margin: 6px 0 0; }
+#turn-hint::first-letter { color: var(--accent); font-weight: 700; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -8px; }
+.actions > .btn { flex: 1 1 auto; }
+.actions:not(:has(> :not([hidden]))) { display: none; }
+
+/* titoli a colonna col doppio filetto */
+#panel h3 { display: flex; align-items: center; gap: 10px; margin: 0 0 2px; font: 700 1.2rem/1.15 var(--news); letter-spacing: 0; color: var(--ink); }
+#panel h3::after { content: ''; flex: 1; height: 3px; border-block: 1px solid var(--rule); }
+#panel .box { display: grid; gap: 8px; }
+#panel .card { padding: 12px; border: 3px double var(--rule); background: linear-gradient(125deg, #fff5, #fff0); }
+#panel .hint { margin: 0; color: var(--muted); }
+#panel .row { gap: 6px; }
+#panel .row > .btn { flex: 1 1 auto; }
+
+/* comandi: pieni i primari, incorniciati i secondari, doppio filetto rosso l'arresto, tratteggiati i disattivati */
+#panel .btn {
+  min-height: 44px; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 0;
+  background: var(--raised); color: var(--ink);
+  font: 800 0.74rem/1.2 var(--sans); letter-spacing: 0.06em; text-transform: uppercase;
+}
+#panel .btn.primary { background: var(--accent); color: #fff3dc; border: 3px double var(--raised); outline: 1px solid var(--accent); outline-offset: -1px; }
+#panel .btn.primary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+#panel .btn.danger { color: var(--mark); border: 3px double var(--mark); }
+#panel .btn.ghost { background: transparent; }
+#panel .btn:disabled { opacity: 1; color: var(--muted); background: transparent; border: 1px dashed var(--line); outline: 0; }
+@media (hover: hover) and (pointer: fine) {
+  #panel .btn:not(:disabled):hover { background: var(--paper); border-color: var(--accent); }
+  #panel .btn.primary:not(:disabled):hover { background: var(--accent-hover); border-color: var(--raised); }
+}
+
+/* poliziotti e giocatori: barra a sinistra e stato testuale per chi è di turno */
+.police-seq, .players, #panel .history, .log { list-style: none; margin: 0; padding: 0; }
+.police-seq li, .players li { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 3px 6px; border-bottom: 1px solid var(--line); }
+.police-seq img { width: 26px; height: 26px; object-fit: contain; flex: none; }
+.police-seq strong, .players strong { font-weight: 700; }
+.players li > :first-child { flex: none; } /* il nome non si spezza: va a capo lo stato */
+:is(.police-seq, .players) li.now { box-shadow: inset 3px 0 var(--accent); background: var(--raised); }
+#panel .stamp-small { margin-left: auto; text-align: right; font-size: 0.64rem; letter-spacing: 0.055em; color: var(--muted); }
+#panel .now .stamp-small { color: var(--accent); }
+.players li.off { color: var(--muted); }
+#exit-game { justify-self: start; }
+
+/* indagine */
+#investigate { display: grid; gap: 8px; margin-top: 6px; }
+#inv-why { font-style: italic; }
+
+/* riserva delle pattuglie: colore e nome dei sette gettoni, tratteggio se già piazzati */
+.reserve { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.token-btn {
+  display: grid; justify-items: center; gap: 3px; min-height: 44px; padding: 6px 3px;
+  border: 1px solid var(--rule); border-radius: 0; background: var(--raised); color: var(--ink);
+  font: 800 0.7rem/1.2 var(--sans); letter-spacing: 0.05em; text-transform: uppercase;
+  cursor: var(--cur-presa, grab); touch-action: none;
+}
+.token-btn .disc { width: 25px; height: 25px; font-size: 0.75rem; border-width: 1.5px; }
+.token-btn small { font: 500 0.72rem/1.2 var(--sans); letter-spacing: 0; text-transform: none; color: var(--muted); }
+.token-btn.placed { background: transparent; border-style: dashed; }
+.token-btn[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); }
+
+/* area riservata di Jack: carta scura col timbro */
+#panel .private {
+  --ink: #f1d8b8; --muted: #d7ad93; --rule: #b28967; --line: #967055;
+  --raised: #44241e; --paper: #5b3328; --accent: #f0c099;
+  color: var(--ink);
+  background: repeating-linear-gradient(165deg, #ffae7712 0 1px, #ffae7700 1px 4px), linear-gradient(142deg, #47241f, #241713 72%);
+  box-shadow: 0 2px 3px #341c183d;
+}
+#panel .private :focus-visible { outline-color: #ffd1a5; }
+.private-heading { display: flex; justify-content: space-between; align-items: start; gap: 9px; }
+#panel .private-heading h3::after { display: none; }
+#panel .stamp { color: #f0bda0; border: 2px solid #b88163; padding: 3px 6px; transform: rotate(-6deg); }
+.modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .mode {
-  display: grid; justify-items: center; gap: 2px;
-  padding: 8px 4px; min-height: 44px;
-  font: 500 0.85rem var(--sans); color: var(--paper);
-  background: transparent; border: 1.5px solid var(--ink-2); border-radius: var(--radius);
-  cursor: pointer;
+  display: grid; justify-items: center; align-content: center; gap: 3px; min-height: 44px; padding: 6px 2px;
+  border: 1px solid var(--rule); background: #2b1815; color: var(--ink);
+  font: 800 0.7rem/1.2 var(--sans); letter-spacing: 0.05em; text-transform: uppercase;
+  cursor: var(--cur-clic, pointer);
   transition: transform 120ms var(--ease-out), border-color 150ms ease;
 }
-.mode img { width: 44px; height: 44px; }
-.mode[aria-pressed="true"] { border-color: var(--gold); background: rgba(227, 178, 40, 0.12); }
-.mode:disabled { opacity: 0.4; cursor: not-allowed; }
+.mode img { width: 34px; height: 34px; object-fit: contain; }
+.mode b { display: block; font: 700 0.78rem var(--sans); letter-spacing: 0; color: #f0c5a5; }
+.mode[aria-pressed="true"] { background: #523026; border-color: #e4b491; box-shadow: inset 0 -3px #e4b491; }
+.mode:disabled { border-style: dashed; border-color: var(--line); background: transparent; color: var(--muted); cursor: var(--cur-vietato, not-allowed); }
+.mode:disabled img { opacity: 0.63; }
 .mode:active:not(:disabled) { transform: scale(0.97); }
-.notebook { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
-.notebook dt { font-weight: 700; color: var(--paper-3); }
-.notebook dd { margin: 0; font-variant-numeric: tabular-nums; }
-.history { margin: 0; padding-left: 18px; font-variant-numeric: tabular-nums; }
+@media (hover: hover) and (pointer: fine) { .mode:not(:disabled):hover { border-color: #f0c099; background: #5b3328; } }
+.notebook { margin: 0; padding-top: 8px; display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; border-top: 1px solid var(--line); }
+#panel .notebook dt { font: 400 0.95rem/1.5 var(--news); letter-spacing: 0; text-transform: none; }
+.notebook dd { margin: 0; font: 700 0.9rem/1.5 var(--sans); letter-spacing: 0.03em; font-variant-numeric: tabular-nums; }
+#panel .history { color: #e3bda5; font-size: 0.8rem; }
 
-.reserve { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
-.token-btn {
-  display: grid; justify-items: center; gap: 2px;
-  padding: 8px 4px; min-height: 44px;
-  font: 700 0.9rem var(--sans); color: var(--ink);
-  background: var(--paper-2); border: 1.5px solid var(--ink-2); border-radius: var(--radius);
-  cursor: grab; touch-action: none;
+/* azione da tastiera: select nativi, picker su carta dove esiste base-select */
+.field { display: grid; gap: 3px; }
+#panel .field label { color: var(--muted); }
+.field select {
+  appearance: none; width: 100%; min-width: 0; min-height: 44px; padding: 7px 39px 7px 10px;
+  border: 3px double var(--rule); border-radius: 0; color: var(--ink); font: 1rem var(--news);
+  background-color: var(--raised);
+  background-image: linear-gradient(45deg, transparent 48%, var(--accent) 50%), linear-gradient(135deg, var(--accent) 50%, transparent 52%);
+  background-repeat: no-repeat; background-size: 6px 6px; background-position: right 17px center, right 11px center;
+  cursor: var(--cur-clic, pointer);
 }
-.token-btn small { font-weight: 400; color: var(--ink-2); }
-.token-btn.placed { background: transparent; border-style: dashed; }
-.token-btn[aria-pressed="true"] { outline: 3px solid var(--ok); outline-offset: 1px; }
+.field select:disabled { border-style: dashed; background-color: var(--paper); color: var(--muted); cursor: var(--cur-vietato, not-allowed); }
+/* senza supporto a ::picker la regola intera viene scartata e resta appearance: none */
+.field select, .field select::picker(select) { appearance: base-select; }
+.field select::picker-icon { display: none; }
+.field select::picker(select) { border: 3px double var(--rule); margin-block: 2px; color: var(--ink); background: var(--raised); box-shadow: 2px 6px 12px #23170d4d; }
+.field option { padding: 6px 9px; }
+.field option:checked { font-weight: 700; }
+.field option:is(:hover, :focus) { background: var(--paper); }
+.field option::checkmark { color: var(--accent); }
+#kbd-go { justify-self: start; }
 
-/* fila dei 5 poliziotti */
-.police-seq { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.police-seq li { display: grid; grid-template-columns: 16px 1fr auto; align-items: center; gap: 8px; padding: 4px 8px; border-radius: var(--radius); }
-.police-seq .disc { width: 16px; height: 16px; border-width: 1.5px; border-color: var(--ink); }
-.police-seq small { color: var(--ink-2); font-variant-numeric: tabular-nums; }
-.police-seq li.now { background: var(--paper-2); font-weight: 700; }
-.police-seq li.now small { color: var(--blood); }
+/* cronaca della notte */
+.log { max-height: 220px; overflow-y: auto; }
+.log li { padding: 4px 6px; border-bottom: 1px solid var(--line); font-size: 0.92rem; }
+.log li:last-child { color: var(--accent); font-weight: 700; }
+
+/* ---------- puntatori del ruolo (public/assets/puntatori, punti attivi dal README) ----------
+   Senza classe di ruolo le variabili non esistono e resta il cursore di sistema (fallback del var). */
+.role-jack, .role-police {
+  --cur-vietato: url('/assets/puntatori/vietato.png') 8 2, not-allowed;
+  --cur-attesa: url('/assets/puntatori/attesa.png') 22 15, wait;
+}
+.role-jack {
+  --cur-normale: url('/assets/puntatori/jack-normale.png') 3 2, default;
+  --cur-clic: url('/assets/puntatori/jack-clic.png') 10 2, pointer;
+  --cur-presa: url('/assets/puntatori/jack-presa.png') 16 18, grab;
+  --cur-trascina: url('/assets/puntatori/jack-trascina.png') 16 14, grabbing;
+  --cur-coltello: url('/assets/puntatori/jack-coltello.png') 3 2, crosshair;
+}
+.role-police {
+  --cur-normale: url('/assets/puntatori/polizia-normale.png') 4 3, default;
+  --cur-clic: url('/assets/puntatori/polizia-clic.png') 10 2, pointer;
+  --cur-presa: url('/assets/puntatori/polizia-presa.png') 16 18, grab;
+  --cur-trascina: url('/assets/puntatori/polizia-trascina.png') 16 14, grabbing;
+  --cur-lente: url('/assets/puntatori/polizia-lente.png') 11 11, crosshair;
+  --cur-arresto: url('/assets/puntatori/polizia-arresto.png') 9 9, crosshair;
+}
+body { cursor: var(--cur-normale, auto); }
+input:not([type="checkbox"]), textarea { cursor: text; }
+.btn.check input, .skip { cursor: var(--cur-clic, pointer); }
+#board.waiting { cursor: var(--cur-attesa, wait); }
+#board :is(.target, .on-target) { cursor: var(--cur-clic, pointer); }
+#board[data-clic="coltello"] :is(.target, .on-target) { cursor: var(--cur-coltello, crosshair); }
+#board[data-clic="lente"] :is(.target, .on-target), #inv-dlg[data-mode="search"] .inv-num:enabled { cursor: var(--cur-lente, crosshair); }
+#board[data-clic="arresto"] :is(.target, .on-target), #inv-dlg[data-mode="arrest"] .inv-num:enabled { cursor: var(--cur-arresto, crosshair); }
+/* trascinamento e pan: mano chiusa ovunque; sopra un rilascio vietato prevale il guanto con la × */
+body.dragging, body.dragging * { cursor: var(--cur-trascina, grabbing) !important; }
+body.drop-bad, body.drop-bad * { cursor: var(--cur-vietato, not-allowed) !important; }
+
 /* il tuo turno d'indagine: anello d'oro, che respira solo se il movimento è consentito */
 .btn.attn { position: relative; }
 .btn.attn::after { content: ''; position: absolute; inset: -5px; border: 3px solid var(--gold); border-radius: 6px; pointer-events: none; }
 @media (prefers-reduced-motion: no-preference) { .btn.attn::after { animation: pulse 1.4s ease-in-out infinite alternate; } }
+
+.history { margin: 0; padding-left: 18px; font-variant-numeric: tabular-nums; }
 
 /* popup d'indagine */
 .inv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 8px; margin-top: 16px; }
@@ -215,12 +372,6 @@ label { font-weight: 700; }
 .inv-num.miss { background: transparent; border-style: dashed; color: var(--ink-2); opacity: 0.75; }
 .inv-status { min-height: 1.5em; margin: 12px 0 0; font-weight: 700; }
 
-.players { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.players li.off { color: var(--ink-2); font-style: italic; }
-.players li.turn { font-weight: 700; color: var(--blood); }
-.players li.turn::before { content: '▸ '; }
-.log { margin: 0; padding-left: 20px; max-height: 220px; overflow-y: auto; font-size: 0.92rem; color: var(--ink-2); }
-.log li:last-child { color: var(--ink); font-weight: 500; }
 
 /* dischi delle pattuglie (HTML e SVG condividono i colori) */
 .disc, .drag-ghost.disc {
@@ -271,9 +422,9 @@ label { font-weight: 700; }
 .t-mossa { fill: var(--ink); } .t-carriage { fill: #6b4423; } .t-lantern { fill: #c9961a; } .t-delitto { fill: var(--blood); }
 .track-letter { font: 700 10px var(--sans); fill: #fbf3e2; text-anchor: middle; pointer-events: none; }
 
-.piece { cursor: default; transition: transform 300ms var(--ease-in-out), opacity 150ms ease; }
+.piece { transition: transform 300ms var(--ease-in-out), opacity 150ms ease; }
 .piece.no-anim { transition: none; }
-.piece.movable { cursor: grab; filter: drop-shadow(0 0 2.5px rgba(29, 110, 49, 0.95)); }
+.piece.movable { cursor: var(--cur-presa, grab); filter: drop-shadow(0 0 2.5px rgba(29, 110, 49, 0.95)); }
 .piece.selected { filter: drop-shadow(0 0 3px var(--gold)) drop-shadow(0 0 2px var(--gold)); }
 .piece.chosen { filter: drop-shadow(0 0 3px var(--blood-2)) drop-shadow(0 0 2px var(--blood-2)); }
 .piece.lifted { opacity: 0.3; }
@@ -318,7 +469,7 @@ dialog .row { margin-top: 20px; }
 /* ---------- cutscene: a tutto schermo, nel top layer sopra ogni altro dialog ---------- */
 #cutscene {
   width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0;
-  border-radius: 0; overflow: hidden; cursor: pointer;
+  border-radius: 0; overflow: hidden; cursor: var(--cur-clic, pointer);
   background: #0d0907; color: #fbf3e2; box-shadow: none;
   transform: none;
   transition: opacity 240ms var(--ease-out);
@@ -338,7 +489,7 @@ dialog .row { margin-top: 20px; }
   text-shadow: 0 2px 14px rgba(0, 0, 0, 0.85);
 }
 #cutscene.caught .cs-caption { font: clamp(2.2rem, 6vw, 4.5rem)/1.05 var(--display); color: #ff7a6b; }
-.cs-controls { position: absolute; z-index: 1; right: 16px; bottom: 16px; display: flex; gap: 8px; cursor: default; }
+.cs-controls { position: absolute; z-index: 1; right: 16px; bottom: 16px; display: flex; gap: 8px; cursor: var(--cur-normale, default); }
 .cs-controls .btn:not(.primary) { background: rgba(239, 227, 200, 0.92); }
 
 /* Capo: velo sulla plancia, token al centro, testo sotto */
@@ -382,7 +533,7 @@ dialog .row { margin-top: 20px; }
 /* ---------- mobile: plancia sopra, pannello sotto ---------- */
 @media (max-width: 900px) {
   .table { grid-template-columns: 1fr; grid-template-rows: 62dvh auto; height: auto; min-height: 100dvh; }
-  .panel { border-left: 0; border-top: 3px solid var(--ink); overflow: visible; }
+  #panel { border-left: 0; border-top: 3px solid #17110e; overflow: visible; }
   .seats { grid-template-columns: 1fr; }
   #reserve { order: -1; } /* subito sotto la plancia: il drag resta in vista */
 }
