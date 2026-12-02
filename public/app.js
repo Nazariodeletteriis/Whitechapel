@@ -27,7 +27,16 @@ const CUTSCENE_KEY = 'whitechapel-cutscene';
 const VIDEO_KINDS = new Set(['covo', 'omicidio', 'carrozza', 'lanterna', 'investiga', 'arresto']);
 const STILL_MS = 2200;      // poster + didascalia (cutscene spente o movimento ridotto)
 const OUTCOME_MS = 1800;    // esito dell'arresto a fine video
-const GUARD_MS = 16000;     // un video che si pianta non blocca la coda
+const STALL_MS = 15000;     // un video fermo (rete lenta) per così tanto non blocca la coda
+
+// I video si scaricano tutti in anticipo: al momento della cutscene partono dalla memoria,
+// senza buffering attraverso il tunnel. Finché un video non è pronto si usa l'URL diretto.
+const videoBlobs = new Map();
+(async () => {
+  for (const k of VIDEO_KINDS) {
+    try { videoBlobs.set(k, URL.createObjectURL(await (await fetch(`/assets/video/${k}.mp4`)).blob())); } catch { /* resta l'URL */ }
+  }
+})();
 const FADE_MS = 180;        // uscita dell'overlay
 const CAPO_IN_MS = 600;     // Capo: entrata dalla tavola (evento raro, una volta per notte)
 const CAPO_FLIP_MS = 1100;  // giro a moneta che rallenta
@@ -142,6 +151,8 @@ function readName() {
 }
 $('form-create').addEventListener('submit', e => {
   e.preventDefault();
+  // arrivato da un link d'invito: Invio sul nome entra nella stanza, non ne crea una nuova
+  if (new URLSearchParams(location.search).get('stanza') && $('in-code').value.trim()) { $('form-join').requestSubmit(); return; }
   const name = readName();
   if (!name) return;
   socket.emit('create', { name }, res => {
@@ -845,8 +856,8 @@ function startScene(e) {
   if (capo) { drawCapo(scene); return; }
   vid.poster = `/assets/video/${e.kind}.jpg`;
   if (still) { stillFrame(scene); return; }
-  vid.src = `/assets/video/${e.kind}.mp4`;
-  scene.timer = setTimeout(endScene, GUARD_MS);
+  vid.src = videoBlobs.get(e.kind) || `/assets/video/${e.kind}.mp4`;
+  armStall(scene);
   playVideo(scene);
 }
 // poster fermo con la didascalia: cutscene spente, movimento ridotto o video non riproducibile
@@ -932,6 +943,12 @@ vid.addEventListener('ended', () => {
   if (!scene || scene.still) return;
   if (scene.e.kind === 'arresto' && !scene.outcome) showOutcome(); else endScene();
 });
+// il controllo si riarma a ogni avanzamento: si chiude solo un video davvero piantato, mai uno lento
+function armStall(sc) {
+  clearTimeout(sc.timer);
+  sc.timer = setTimeout(() => { if (scene === sc) endScene(); }, STALL_MS);
+}
+vid.addEventListener('timeupdate', () => { if (scene && !scene.still && !scene.outcome && scene.e.kind !== 'capo') armStall(scene); });
 vid.addEventListener('error', () => { if (scene && !scene.still && vid.getAttribute('src')) stillFrame(scene); });
 cs.addEventListener('cancel', e => { e.preventDefault(); skip(); }); // Esc
 cs.addEventListener('click', e => { if (!e.target.closest('.cs-controls')) skip(); });
