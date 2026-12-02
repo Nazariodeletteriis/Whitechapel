@@ -13,8 +13,8 @@ const PORT = process.env.PORT || 3188;
 const SAVE = path.join(__dirname, '..', 'data', 'rooms.json');
 
 const app = express();
-// grafiche e video non cambiano: il browser li tiene in cache e non li riscarica dal tunnel
-app.use('/assets', express.static(path.join(__dirname, '..', 'public', 'assets'), { maxAge: '7d' }));
+// Niente cache lunga: il browser rivalida con ETag (risposta 304, pochi byte) e vede subito
+// grafiche e video aggiornati, senza riscaricarli se non sono cambiati.
 app.use(express.static(path.join(__dirname, '..', 'public')));
 // dati pubblici della plancia: nessuna informazione di partita
 app.get('/api/board', (_req, res) => res.json({

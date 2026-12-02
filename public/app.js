@@ -40,7 +40,8 @@ const REDUCE = '(prefers-reduced-motion: reduce)';
 const videoBlobs = new Map();
 (async () => {
   for (const k of VIDEO_KINDS) {
-    try { videoBlobs.set(k, URL.createObjectURL(await (await fetch(`/assets/video/${k}.mp4`)).blob())); } catch { /* resta l'URL */ }
+    // ?v=2: scavalca le copie vecchie rimaste nella cache dei browser (prima valeva 7 giorni)
+    try { videoBlobs.set(k, URL.createObjectURL(await (await fetch(`/assets/video/${k}.mp4?v=2`)).blob())); } catch { /* resta l'URL */ }
   }
 })();
 const FADE_MS = 180;        // uscita dell'overlay
@@ -954,9 +955,9 @@ function startScene(e) {
   if (capo) { drawCapo(scene); return; }
   if (!$('pref-cutscene').checked) { showWin(); return; } // qui arriva solo il rientro
   const clip = e.kind === 'rientro' ? 'covo' : e.kind;
-  vid.poster = `/assets/video/${clip}.jpg`;
+  vid.poster = `/assets/video/${clip}.jpg?v=2`;
   if (still) { stillFrame(scene); return; }
-  vid.src = videoBlobs.get(clip) || `/assets/video/${clip}.mp4`;
+  vid.src = videoBlobs.get(clip) || `/assets/video/${clip}.mp4?v=2`;
   armStall(scene);
   playVideo(scene);
 }
