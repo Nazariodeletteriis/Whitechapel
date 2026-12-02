@@ -113,7 +113,8 @@ socket.on('connect', () => {
   $('net').hidden = true;
   const saved = session.load();
   const invite = (new URLSearchParams(location.search).get('stanza') || '').toUpperCase();
-  if (saved && (!invite || saved.code === invite)) join({ code: saved.code, token: saved.token }, true);
+  const wantsDev = !invite && new URLSearchParams(location.search).has('dev'); // /?dev = crea una stanza nuova
+  if (saved && !wantsDev && (!invite || saved.code === invite)) join({ code: saved.code, token: saved.token }, true);
   else if (!S) { screen('entry'); $('in-code').value = invite; }
 });
 socket.on('disconnect', () => {
