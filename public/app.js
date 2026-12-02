@@ -721,11 +721,10 @@ function renderBoard(it) {
     }
     if (S.hideout != null) {
       const q = board.pos.get(S.hideout);
-      const g = mk('g', { class: 'hideout' });
-      mk('circle', { cx: q.x, cy: q.y, r: 15 }, g);
-      // casetta sopra il numero: S.hideout arriva solo nella vista di Jack (e a fine partita)
-      mk('path', { class: 'house', transform: `translate(${q.x} ${q.y - 36}) scale(1.6)`, d: 'M0 -10 L11 0 H7.5 V9 H-7.5 V0 H-11 Z M-2.5 9 V3.5 H2.5 V9 Z' }, g);
-      mk('text', { x: q.x, y: q.y + 26 }, g).textContent = 'COVO';
+      // il numero del covo diventa una casetta: S.hideout arriva solo nella vista di Jack (e a fine partita)
+      const g = mk('g', { class: 'hideout', transform: `translate(${q.x} ${q.y})` });
+      mk('path', { d: 'M0 -14 L14 -2 H10.5 V11 H-10.5 V-2 H-14 Z' }, g);
+      mk('text', { y: 7.5 }, g).textContent = S.hideout;
     }
     if (S.phase === 'GAME_OVER') {
       for (const h of finalNights()) {
