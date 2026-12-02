@@ -4,7 +4,7 @@ import { createBoard } from './board.js';
 
 const $ = id => document.getElementById(id);
 const COLORS = ['blu', 'giallo', 'marrone', 'rosso', 'verde'];
-const PATROL_TOKENS = [...COLORS, 'falso1', 'falso2'];
+const PATROL_N = 7; // gettoni pattuglia: i colori in gioco più i falsi
 const ROMAN = ['I', 'II', 'III', 'IV', 'V'];
 const MAX_MOVES = 15;
 const PRE_HUNT = new Set(['HIDEOUT', 'WOMEN_PLACE', 'PATROL_PLACE', 'WOMEN_REVEAL', 'CRIME', 'WOMEN_MOVE', 'PATROL_PEEK']);
@@ -64,7 +64,7 @@ let lastVersion = -1;
 let roomCode = '';
 let lastEvent = null;    // id dell'ultimo evento visto; null = da fissare al prossimo state
 const ui = {
-  ctx: '', selected: null, mode: 'foot', carriageMid: null, kills: [], inv: null,
+  ctx: '', selected: null, mode: 'foot', carriageEnd: null, hover: null, viaHover: null, kills: [], inv: null,
   pending: false, optimistic: null, kbdTarget: null, finalSeen: false, fitted: false,
 };
 const pieceAt = new Map(); // chiave pedina -> nodo, dall'ultimo render
@@ -143,10 +143,11 @@ function send(cmd, optimistic) {
     ui.pending = false;
     ui.optimistic = null;
     // sopra un modal i toast finiscono sotto il velo: l'errore va nella riga del modal
-    const say = msg => { if ($('pick-dlg').open) $('pick-status').textContent = msg; else toast(msg); };
+    const box = $('pick-dlg').open ? $('pick-status') : cmd.type === 'setPlayers' ? $('players-err') : null;
+    const say = msg => { if (box) box.textContent = msg; else toast(msg); };
     if (err) say('Il server non risponde. Riprova.');
-    else if (!res.ok) { say(res.error); ui.kills = []; ui.carriageMid = null; }
-    else { ui.selected = null; $('pick-status').textContent = ''; }
+    else if (!res.ok) { say(res.error); ui.kills = []; ui.carriageEnd = null; }
+    else { ui.selected = null; $('pick-status').textContent = ''; $('players-err').textContent = ''; }
     render();
   });
 }
@@ -187,6 +188,19 @@ $('btn-copy').addEventListener('click', async () => {
 $('role-jack').addEventListener('click', () => send({ type: 'role', role: 'jack' }));
 $('role-police').addEventListener('click', () => { if (!isPolice()) send({ type: 'role', role: 'police' }); openPick(); });
 $('btn-start').addEventListener('click', () => send({ type: 'start' }));
+// numero di giocatori (solo l'host): l'etichetta segue il cursore, il comando parte a cursore fermo
+let playersTimer = 0;
+$('in-players').addEventListener('input', e => {
+  $('players-out').textContent = e.target.value;
+  $('players-err').textContent = '';
+  clearTimeout(playersTimer);
+  const fire = () => {
+    if (ui.pending) { playersTimer = setTimeout(fire, 150); return; } // send() scarterebbe il comando
+    playersTimer = 0;
+    send({ type: 'setPlayers', n: Number($('in-players').value) });
+  };
+  playersTimer = setTimeout(fire, 300);
+});
 
 // scelta delle pedine: 5 gettoni costruiti una volta, aggiornati a ogni state (il focus resta)
 const pickDlg = $('pick-dlg');
@@ -221,9 +235,17 @@ function renderLobby() {
   $('lobby-code').textContent = roomCode;
   $('invite-link').value = roomCode ? `${location.origin}/?stanza=${roomCode}` : '';
   $('btn-copy').disabled = !roomCode;
+  const N = S.maxPlayers;
+  const host = S.host === S.me?.id;
+  show($('players-host'), host);
+  show($('players-guest'), !host);
+  $('players-guest').textContent = `Partita da ${N} giocatori`;
+  // il cursore torna al valore del server solo a riposo: niente salti mentre lo si trascina
+  if (!playersTimer && !ui.pending) { $('in-players').value = N; $('players-out').textContent = N; }
+  $('players-why').textContent = `Siete ${N}: 1 Jack e ${N - 1} poliziotti. I colori che nessuno sceglie diventano pattuglie false.`;
   const list = $('seats');
   list.replaceChildren();
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < Math.max(N, S.seats.length); i++) {
     const p = S.seats[i];
     const li = document.createElement('li');
     if (!p) { li.className = 'free'; li.textContent = 'Posto libero'; list.appendChild(li); continue; }
@@ -259,11 +281,11 @@ function renderLobby() {
   $('role-jack').title = jackTaken ? 'Jack è già stato scelto' : '';
   $('role-police').disabled = ui.pending;
 
-  const host = S.host === S.me?.id;
-  const missing = !S.seats.some(p => p.role === 'jack') ? 'Serve un giocatore che interpreti Jack.'
-    : !S.seats.some(p => p.role === 'police') ? 'Serve almeno un poliziotto.'
+  const free = N - S.seats.length;
+  const missing = free > 0 ? `Mancano ${free === 1 ? '1 giocatore' : `${free} giocatori`}: siete ${S.seats.length} su ${N}.`
+    : !S.seats.some(p => p.role === 'jack') ? 'Serve un giocatore che interpreti Jack.'
       : S.seats.some(p => !p.role) ? 'Tutti devono scegliere un ruolo.'
-        : S.seats.some(p => p.role === 'police' && !p.colors?.length) ? 'Ogni poliziotto deve scegliere almeno una pedina.' : '';
+        : S.seats.some(p => p.role === 'police' && p.colors?.length !== 1) ? 'Ogni poliziotto deve scegliere la sua pedina.' : '';
   show($('btn-start'), host);
   $('btn-start').disabled = !!missing || ui.pending;
   $('start-hint').textContent = host ? missing : `In attesa che ${seatName(S.host)} avvii la partita.`;
@@ -283,9 +305,10 @@ function interaction() {
     case 'PATROL_PLACE':
       if (L.patrol) {
         it.expect = 'cross'; it.needsPiece = true;
-        PATROL_TOKENS.forEach(t => it.movable.add(`pat:${t}`));
+        L.patrolTokens.forEach(t => it.movable.add(`pat:${t}`)); // il tuo colore e i falsi
         const token = ui.selected?.startsWith('pat:') && ui.selected.slice(4);
-        if (token) add(L.patrol, pos => send({ type: 'patrol', token, pos }, { key: ui.selected, node: pos }));
+        const theirs = new Set(S.patrols.filter(p => !L.patrolTokens.includes(p.token)).map(p => p.pos)); // non si scalza un collega
+        if (token) add(L.patrol.filter(n => !theirs.has(n)), pos => send({ type: 'patrol', token, pos }, { key: ui.selected, node: pos }));
       }
       break;
     case 'CRIME':
@@ -314,11 +337,15 @@ function interaction() {
         it.expect = 'num';
         it.movable.add('jack');
         if (ui.mode !== 'carriage') add(L.jack[ui.mode], n => send({ type: 'jackMove', mode: ui.mode, path: [n] }, { key: 'jack', node: n }));
-        else if (ui.carriageMid == null) add([...new Set(L.jack.carriage.map(p => p[0]))], m => { ui.carriageMid = m; render(); });
         else {
-          const mid = ui.carriageMid;
-          add(L.jack.carriage.filter(p => p[0] === mid).map(p => p[1]),
-            end => send({ type: 'jackMove', mode: 'carriage', path: [mid, end] }, { key: 'jack', node: end }));
+          // carrozza: si sceglie l'arrivo; la tappa si chiede solo se ce n'è più d'una (finisce nel taccuino)
+          const go = (mid, end) => send({ type: 'jackMove', mode: 'carriage', path: [mid, end] }, { key: 'jack', node: end });
+          add([...new Set(L.jack.carriage.map(p => p[1]))], end => {
+            const mids = viaFor(end);
+            if (mids.length === 1) go(mids[0], end); else openVia(end, mids, go);
+          });
+          it.kbd = [...L.jack.carriage].sort((a, b) => a[1] - b[1] || a[0] - b[0])
+            .map(([mid, end]) => [`${end}<${mid}`, `Numero ${end} (via ${mid})`, () => go(mid, end)]);
         }
       }
       break;
@@ -347,6 +374,7 @@ function interaction() {
 function reason(key, node, it) {
   const ph = S.phase;
   if (!it.movable.has(key)) {
+    if (key.startsWith('pat:') && ph === 'PATROL_PLACE' && isPolice()) return lockedWhy(key.slice(4));
     if (key.startsWith('pol:')) {
       if (!isPolice()) return 'Le pedine della polizia non sono tue.';
       if (ph === 'HUNT_POLICE_MOVE') return `Non è il tuo turno: ora muove il poliziotto ${S.turnColor}.`;
@@ -363,12 +391,15 @@ function reason(key, node, it) {
   if (it.expect === 'cross' && typeof node === 'number') return 'Qui serve un incrocio (quadrato scuro), non un numero.';
   if (it.expect === 'num' && typeof node === 'string') return ph === 'HUNT_JACK' ? 'Jack si muove solo sui numeri.' : 'Qui serve un numero, non un incrocio.';
   switch (ph) {
-    case 'HUNT_JACK': return ui.mode === 'carriage' ? (ui.carriageMid == null ? 'In carrozza la tappa è un numero vicino a Jack.' : 'L\'arrivo in carrozza è un numero vicino alla tappa scelta.')
+    case 'HUNT_JACK': return ui.mode === 'carriage' ? 'In carrozza l\'arrivo è un numero a due passi da Jack.'
       : ui.mode === 'lantern' ? 'Con la lanterna attraversi un isolato fino a un numero sul suo bordo.'
       : 'Destinazione fuori portata o strada bloccata da un poliziotto.';
     case 'HUNT_POLICE_MOVE': return 'Destinazione fuori portata: al massimo due incroci, non occupati.';
     case 'WOMEN_MOVE': return 'Destinazione vietata: non adiacente, occupata, accanto a una pattuglia o su una scena del crimine.';
-    case 'PATROL_PLACE': return 'Le pattuglie vanno sugli incroci evidenziati.';
+    case 'PATROL_PLACE': {
+      const other = S.patrols.find(p => p.pos === node);
+      return other ? `Lì c'è già il gettone ${tokenLabel(other.token).toLowerCase()}: lo sposta ${ownerOf(other.token)?.name || 'il suo poliziotto'}.` : 'Le pattuglie vanno su un incrocio.';
+    }
     default: return 'Destinazione non valida.';
   }
 }
@@ -406,6 +437,7 @@ const hooks = {
     if (key && it.movable.has(key)) { ui.selected = ui.selected === key ? null : key; render(); return; }
     const node = key && it.targets.has(pieceAt.get(key)) ? pieceAt.get(key) : board.nearest(cx, cy, n => it.targets.has(n));
     if (node == null) return;
+    if (key?.startsWith('pat:') && !it.movable.has(key)) { toast(reason(key, node, it)); return; }
     // una mossa è irreversibile: col tocco serve prima la pedina (il drag la seleziona da sé)
     if (it.movable.size && !it.movable.has(ui.selected)) { toast('Prima tocca la pedina, poi la destinazione.'); return; }
     it.targets.get(node)();
@@ -421,7 +453,7 @@ function turnText() {
   switch (ph) {
     case 'HIDEOUT': return isJack() ? ['Scegli il covo', 'Scegli uno dei numeri evidenziati. Solo tu vedrai la posizione del covo.'] : ['Jack sta scegliendo il covo', `${jackName} sceglie in segreto dove nascondersi.`];
     case 'WOMEN_PLACE': return isJack() ? ['Posiziona le donne', 'Premi Posiziona per mettere le donne coperte sui numeri rossi.'] : ['Ora tocca a Jack', `${jackName} posiziona le donne coperte.`];
-    case 'PATROL_PLACE': return isPolice() ? ['Disponete le pattuglie', 'Trascina i 7 gettoni sugli incroci evidenziati, poi premi Conferma pattuglie.'] : ['Ora tocca alla polizia', 'La polizia dispone le pattuglie coperte.'];
+    case 'PATROL_PLACE': return isPolice() ? ['Disponete le pattuglie', `Trascina il tuo gettone e quelli falsi su un incrocio qualsiasi: servono tutti e ${PATROL_N}.${S.legal?.patrolCover?.length ? ' Gli incroci segnati "da coprire" vanno coperti.' : ''} Poi premi Conferma pattuglie.`] : ['Ora tocca alla polizia', 'La polizia dispone le pattuglie coperte.'];
     case 'WOMEN_REVEAL': return isJack() ? ['Rivela le vittime', 'Premi Rivela: le donne marcate diventano pedine bianche.'] : ['Ora tocca a Jack', `${jackName} sta per rivelare le potenziali vittime.`];
     case 'CRIME': {
       if (!isJack()) return ['Jack decide', `Ora ${ROMAN[S.hour - 1]}. ${jackName} colpisce o attende.`];
@@ -433,7 +465,7 @@ function turnText() {
     case 'PATROL_PEEK': return isJack() ? ['Scopri una pattuglia', 'Clicca una pattuglia coperta per vedere se è vera, oppure salta.'] : ['Ora tocca a Jack', `${jackName} può scoprire una pattuglia.`];
     case 'HUNT_JACK': {
       if (!isJack()) return ['Jack si muove nell\'ombra', 'Attendete che Jack completi la sua mossa segreta.'];
-      const how = ui.mode === 'carriage' ? (ui.carriageMid == null ? 'Carrozza: scegli la tappa intermedia.' : `Carrozza: tappa ${ui.carriageMid}, ora scegli l'arrivo.`)
+      const how = ui.mode === 'carriage' ? 'Carrozza: porta Jack direttamente all\'arrivo, a due numeri di distanza. Se ci arrivi da più strade, scegli da dove passare.'
         : ui.mode === 'lantern' ? 'Lanterna: attraversa l\'isolato fino a un numero sul suo bordo.' : 'A piedi: un numero vicino. Torna al covo per vincere la notte.';
       return ['Muovi Jack', `Trascina Jack, oppure tocca Jack e poi la destinazione. ${how}`];
     }
@@ -469,7 +501,6 @@ function renderPanel(it) {
   show(dis($('a-kill-reset')), ui.kills.length > 0);
   show(dis($('a-peek-skip')), !!L.peek);
   show(dis($('a-stay')), !!L.policeMove);
-  show(dis($('a-carriage-reset')), ui.carriageMid != null);
   show(dis($('a-next')), !!L.nextNight);
 
   // Jack
@@ -493,13 +524,16 @@ function renderPanel(it) {
   // riserva pattuglie
   show($('reserve'), !!L.patrol);
   if (L.patrol) {
+    buildReserve();
     for (const b of $('reserve-tokens').children) {
-      const placed = S.patrols.find(p => p.token === b.dataset.token);
+      const t = b.dataset.token, placed = S.patrols.find(p => p.token === t);
+      const locked = !L.patrolTokens.includes(t);
       b.classList.toggle('placed', !!placed);
-      b.setAttribute('aria-pressed', ui.selected === `pat:${b.dataset.token}`);
-      b.querySelector('small').textContent = placed ? `su ${placed.pos.slice(1)}` : 'in riserva';
+      b.setAttribute('aria-disabled', locked);
+      b.setAttribute('aria-pressed', ui.selected === `pat:${t}`);
+      b.querySelector('small').textContent = [locked && `lo piazza ${ownerOf(t)?.name || '?'}`, placed ? `su ${placed.pos.slice(1)}` : !locked && 'in riserva'].filter(Boolean).join(', ');
     }
-    $('a-confirm-patrols').disabled = S.patrols.length !== 7 || ui.pending;
+    $('a-confirm-patrols').disabled = S.patrols.length !== PATROL_N || ui.pending;
   }
 
   // poliziotti: prima si muovono tutti in ordine, poi indagano nello stesso ordine
@@ -577,7 +611,9 @@ function fillHistory(list, nights) {
 let kbdSig = '';
 function renderKeyboard(it) {
   const pieces = it.needsPiece ? [...it.movable].filter(k => pieceAt.has(k) || k.startsWith('pat:')) : [];
-  const targets = [...it.targets.keys()].sort((a, b) => String(a).localeCompare(String(b), 'it', { numeric: true }));
+  // voci: [valore, etichetta]; la carrozza ha una voce per ogni coppia tappa/arrivo
+  const targets = it.kbd ?? [...it.targets.keys()]
+    .sort((a, b) => String(a).localeCompare(String(b), 'it', { numeric: true })).map(n => [String(n), nodeLabel(n)]);
   show($('kbd'), targets.length > 0 || pieces.length > 0);
   const sig = JSON.stringify([pieces, targets, ui.selected]);
   if (sig !== kbdSig) {
@@ -588,8 +624,8 @@ function renderKeyboard(it) {
     ps.replaceChildren(opt('', 'Scegli la pedina'), ...pieces.map(k => opt(k, pieceTitle(k))));
     ps.value = ui.selected && pieces.includes(ui.selected) ? ui.selected : '';
     const ts = $('kbd-target');
-    ts.replaceChildren(opt('', targets.length ? 'Scegli la destinazione' : 'Prima scegli la pedina'), ...targets.map(n => opt(String(n), nodeLabel(n))));
-    ts.value = ui.kbdTarget != null && targets.includes(ui.kbdTarget) ? String(ui.kbdTarget) : '';
+    ts.replaceChildren(opt('', targets.length ? 'Scegli la destinazione' : 'Prima scegli la pedina'), ...targets.map(([v, t]) => opt(v, t)));
+    ts.value = ui.kbdTarget != null && targets.some(([v]) => v === String(ui.kbdTarget)) ? String(ui.kbdTarget) : '';
   }
   $('kbd-target').disabled = !targets.length; // senza pedina scelta non ci sono destinazioni
   $('kbd-go').disabled = ui.pending || !$('kbd-target').value;
@@ -601,8 +637,9 @@ $('kbd-target').addEventListener('change', e => {
   render();
 });
 $('kbd-go').addEventListener('click', () => {
-  const it = interaction();
-  if (ui.kbdTarget != null && it.targets.has(ui.kbdTarget)) { const n = ui.kbdTarget; ui.kbdTarget = null; it.targets.get(n)(); }
+  const it = interaction(), n = ui.kbdTarget;
+  const fn = it.kbd ? it.kbd.find(([v]) => v === n)?.[2] : it.targets.get(n);
+  if (n != null && fn) { ui.kbdTarget = null; fn(); }
 });
 
 function pieceTitle(key) {
@@ -622,14 +659,16 @@ function discClass(key) {
 function renderBoard(it) {
   const P = [];
   pieceAt.clear();
-  const opt = ui.carriageMid != null ? { key: 'jack', node: ui.carriageMid } : ui.optimistic;
+  const opt = ui.carriageEnd != null ? { key: 'jack', node: ui.carriageEnd } : ui.optimistic;
   const put = (key, node, src, title, extra = {}) => {
     const n = opt?.key === key ? opt.node : node;
     const q = board.pos.get(n);
     if (!q) return;
     pieceAt.set(key, n);
-    const cls = [extra.cls, it.movable.has(key) && 'movable', ui.selected === key && 'selected',
-      ui.optimistic?.key === key && 'pending', it.targets.has(n) && !it.movable.has(key) && 'on-target', board.isDragging() && ui.selected === key && 'lifted', ui.dropped === key && 'no-anim'];
+    // un gettone di un collega non è un bersaglio anche se sta su un incrocio
+    const locked = S.phase === 'PATROL_PLACE' && key.startsWith('pat:') && !it.movable.has(key);
+    const cls = [extra.cls, it.movable.has(key) && 'movable', ui.selected === key && 'selected', locked && 'locked',
+      (ui.optimistic?.key === key || (key === 'jack' && ui.carriageEnd != null)) && 'pending', it.targets.has(n) && !it.movable.has(key) && !locked && 'on-target', board.isDragging() && ui.selected === key && 'lifted', ui.dropped === key && 'no-anim'];
     P.push({ key, x: q.x, y: q.y, src, title, label: extra.label, cls: cls.filter(Boolean).join(' ') });
   };
 
@@ -654,11 +693,14 @@ function renderBoard(it) {
 
   const L = S.legal || {};
   const inv = L.investigate && !ui.inv ? [...new Set([...L.investigate.search, ...L.investigate.arrest])] : [];
+  // dalla notte 2: le ultime posizioni dei poliziotti ancora scoperte
+  const cover = (L.patrolCover || []).filter(n => !S.patrols.some(p => p.pos === n));
+  const kbdNode = typeof ui.kbdTarget === 'string' && ui.kbdTarget.includes('<') ? Number(ui.kbdTarget.split('<')[0]) : ui.kbdTarget;
   board.setNodeClasses({
     clue: S.clues || [], // verdi per tutti fino a fine notte; i "niente" si vedono solo nel popup
     inv,
-    slot: !isPolice() && S.patrolSlots ? S.patrolSlots : [],
-    'kbd-focus': ui.kbdTarget != null ? [ui.kbdTarget] : [],
+    cover,
+    'kbd-focus': kbdNode != null ? [kbdNode] : [],
     target: [...it.targets.keys()],
   });
   // puntatore dei bersagli: coltello sulla vittima, lente e manette nell'indagine; attesa se non puoi agire
@@ -690,8 +732,21 @@ function renderBoard(it) {
       const q = board.pos.get(n);
       mk('text', { class: 'order', x: q.x + 14, y: q.y - 12 }, undefined).textContent = String(i + 1);
     });
+    // carrozza: percorso Jack -> tappa -> arrivo in anteprima
+    for (const [mid, end] of previewPairs()) {
+      const pts = [S.jackPos, mid, end].map(n => board.pos.get(n));
+      const cls = ui.viaHover != null && ui.viaHover !== mid ? ' off' : ''; // nel popup: la tappa puntata in evidenza
+      mk('polyline', { class: `via${cls}`, points: pts.map(p => `${p.x},${p.y}`).join(' ') });
+      mk('circle', { class: `via-stop${cls}`, cx: pts[1].x, cy: pts[1].y, r: 15 });
+    }
+    for (const n of cover) {
+      const q = board.pos.get(n);
+      mk('circle', { class: 'cover-ring', cx: q.x, cy: q.y, r: 25 }); // più largo del poliziotto che ci sta sopra
+      mk('text', { class: 'cover-label', x: q.x, y: q.y - 30 }).textContent = 'da coprire';
+    }
     const tg = it.pulse ? mk('g', { class: 'pulse' }) : mk('g', { class: 'targets' });
-    for (const n of it.targets.keys()) {
+    // pattuglie: ogni incrocio è valido, segnarli tutti coprirebbe la mappa (resta il verde al passaggio)
+    if (S.phase !== 'PATROL_PLACE') for (const n of it.targets.keys()) {
       const q = board.pos.get(n);
       mk('circle', { class: 'tgt', cx: q.x, cy: q.y, r: typeof n === 'number' ? 13 : 10 }, tg);
       if (!it.pulse) mk('text', { class: 'tick', x: q.x + 10, y: q.y - 9 }, tg).textContent = '✓';
@@ -742,7 +797,8 @@ function render() {
   const ctx = `${S.phase}|${S.night}|${S.turnColor}|${S.hour}`;
   if (ctx !== ui.ctx) {
     ui.ctx = ctx;
-    Object.assign(ui, { selected: null, carriageMid: null, kills: [], inv: null, kbdTarget: null });
+    Object.assign(ui, { selected: null, carriageEnd: null, hover: null, kills: [], inv: null, kbdTarget: null });
+    if (viaDlg.open) viaDlg.close();
     if (S.phase === 'HUNT_POLICE_ACT' && S.legal?.investigate) toast(`Tocca a te indagare col poliziotto ${S.turnColor}`);
   }
   if (ui.mode !== 'foot' && !(S.specials?.[ui.mode] > 0)) ui.mode = 'foot';
@@ -763,7 +819,6 @@ on('a-wait', () => send({ type: 'wait' }));
 on('a-kill-reset', () => { ui.kills = []; render(); });
 on('a-peek-skip', () => send({ type: 'peekPatrol', pos: null }));
 on('a-stay', () => send({ type: 'policeMove', to: S.police[S.turnColor] }));
-on('a-carriage-reset', () => { ui.carriageMid = null; render(); });
 on('a-next', () => send({ type: 'nextNight' }));
 on('a-confirm-patrols', () => send({ type: 'confirmPatrols' }));
 on('a-investigate', () => {
@@ -781,7 +836,7 @@ on('final-new', leave);
 on('exit-lobby', leave);
 on('exit-game', () => { if (confirm('Uscire dalla stanza? Potrai rientrare solo con un nuovo posto, a partita non iniziata.')) leave(); });
 for (const b of document.querySelectorAll('.mode')) {
-  b.addEventListener('click', () => { ui.mode = b.dataset.mode; ui.carriageMid = null; render(); });
+  b.addEventListener('click', () => { ui.mode = b.dataset.mode; ui.kbdTarget = null; render(); });
 }
 for (const b of document.querySelectorAll('[data-zoom]')) {
   b.addEventListener('click', () => {
@@ -790,14 +845,23 @@ for (const b of document.querySelectorAll('[data-zoom]')) {
   });
 }
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && (ui.selected || ui.carriageMid != null || ui.kills.length)) {
-    Object.assign(ui, { selected: null, carriageMid: null, kills: [] });
+  if (document.querySelector('dialog[open]')) return; // Esc chiude il dialog, non la scelta sotto
+  if (e.key === 'Escape' && (ui.selected || ui.kills.length)) {
+    Object.assign(ui, { selected: null, kills: [] });
     render();
   }
 });
 
-// riserva: 7 gettoni costruiti una volta sola (il focus sopravvive ai render)
-for (const t of PATROL_TOKENS) {
+// riserva: ricostruita solo quando cambiano i colori in gioco (il focus sopravvive ai render)
+const lockedWhy = t => `Il gettone ${tokenLabel(t).toLowerCase()} lo piazza ${ownerOf(t)?.name || 'il suo poliziotto'}.`;
+let reserveSig = '';
+function buildReserve() {
+  const tokens = [...S.active, ...Array.from({ length: PATROL_N - S.active.length }, (_, i) => `falso${i + 1}`)];
+  if (tokens.join() === reserveSig) return;
+  reserveSig = tokens.join();
+  $('reserve-tokens').replaceChildren(...tokens.map(reserveToken));
+}
+function reserveToken(t) {
   const b = document.createElement('button');
   b.type = 'button';
   b.className = 'token-btn';
@@ -808,9 +872,13 @@ for (const t of PATROL_TOKENS) {
   const name = document.createElement('span');
   name.textContent = tokenLabel(t);
   b.append(disc, name, document.createElement('small'));
-  b.addEventListener('click', () => { ui.selected = ui.selected === `pat:${t}` ? null : `pat:${t}`; render(); });
-  b.addEventListener('pointerdown', e => { if (!ui.pending) board?.pressExternal(`pat:${t}`, '', e); });
-  $('reserve-tokens').appendChild(b);
+  const locked = () => b.getAttribute('aria-disabled') === 'true';
+  b.addEventListener('click', () => {
+    if (locked()) { toast(lockedWhy(t)); return; }
+    ui.selected = ui.selected === `pat:${t}` ? null : `pat:${t}`; render();
+  });
+  b.addEventListener('pointerdown', e => { if (!ui.pending && !locked()) board?.pressExternal(`pat:${t}`, '', e); });
+  return b;
 }
 
 // focus perso (elemento sparito o disabilitato): torna al pannello
@@ -818,6 +886,73 @@ const refocus = () => setTimeout(() => {
   const a = document.activeElement;
   if (!a || a === document.body || a.disabled || !a.getClientRects().length) $('panel').focus();
 });
+
+// ---------- carrozza: scelta della tappa ----------
+const viaDlg = $('via-dlg');
+const viaFor = end => S.legal.jack.carriage.filter(p => p[1] === end).map(p => p[0]).sort((a, b) => a - b);
+function openVia(end, mids, go) {
+  ui.carriageEnd = end;
+  $('via-grid').replaceChildren(...mids.map(m => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn';
+    b.textContent = m;
+    b.setAttribute('aria-label', `Passando dal numero ${m}`);
+    b.addEventListener('click', () => { viaDlg.close(); go(m, end); });
+    for (const ev of ['pointerenter', 'focus']) b.addEventListener(ev, () => { ui.viaHover = m; renderBoard(interaction()); });
+    return b;
+  }));
+  viaDlg.showModal();
+  // accanto all'arrivo, dentro lo schermo
+  const r = document.querySelector(`[data-node="${end}"]`).getBoundingClientRect(), d = viaDlg.getBoundingClientRect();
+  viaDlg.style.left = `${Math.max(8, Math.min(r.right + 12, innerWidth - d.width - 8))}px`;
+  viaDlg.style.top = `${Math.max(8, Math.min(r.top - d.height / 2, innerHeight - d.height - 8))}px`;
+  render();
+}
+viaDlg.addEventListener('close', () => { Object.assign(ui, { carriageEnd: null, viaHover: null }); render(); });
+// clic sul velo: fuori dal riquadro del dialog (il padding del dialog non conta come "fuori")
+const closeOutside = dlg => dlg.addEventListener('click', e => {
+  const r = dlg.getBoundingClientRect();
+  if (e.target === dlg && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) dlg.close();
+});
+closeOutside(viaDlg);
+// coppie [tappa, arrivo] da disegnare: scelta da tastiera, tappa sotto il puntatore, arrivo aperto o sorvolato
+function previewPairs() {
+  const C = S.phase === 'HUNT_JACK' && ui.mode === 'carriage' && S.legal?.jack?.carriage;
+  if (!C) return [];
+  if (typeof ui.kbdTarget === 'string' && ui.kbdTarget.includes('<')) return [ui.kbdTarget.split('<').map(Number).reverse()];
+  const end = ui.carriageEnd ?? ui.hover;
+  if (end == null) return [];
+  return C.filter(([, e]) => e === end);
+}
+$('board').addEventListener('pointermove', e => {
+  if (!board || S?.phase !== 'HUNT_JACK' || ui.mode !== 'carriage' || ui.carriageEnd != null) return;
+  const it = interaction();
+  const n = board.nearest(e.clientX, e.clientY, x => it.targets.has(x));
+  if (n !== ui.hover) { ui.hover = n; renderBoard(it); }
+});
+
+// ---------- regolamento ----------
+// Frammento statico in public/regolamento.html, caricato alla prima apertura.
+const rulesDlg = $('rules-dlg');
+let rulesLoaded = false;
+async function openRules() {
+  rulesDlg.showModal();
+  if (rulesLoaded) return;
+  const body = $('rules-body');
+  body.textContent = 'Caricamento del regolamento…';
+  try {
+    const r = await fetch('/regolamento.html');
+    if (!r.ok) throw new Error(r.status);
+    body.innerHTML = await r.text(); // file nostro, stessa origine
+    rulesLoaded = true;
+  } catch {
+    body.textContent = 'Impossibile caricare il regolamento. Chiudi e riprova.';
+  }
+}
+for (const b of document.querySelectorAll('.rules-open')) b.addEventListener('click', openRules);
+on('rules-close', () => rulesDlg.close());
+closeOutside(rulesDlg);
 
 // ---------- popup d'indagine ----------
 // La griglia nasce da crossSees della posizione del poliziotto, non da legal: legal si accorcia

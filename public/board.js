@@ -28,10 +28,10 @@ export function createBoard(svg, data, hooks) {
   }
   const pos = new Map();       // id nodo (numero o "I44") -> {x,y}
   const nodeEl = new Map();
-  const yellow = new Set(data.yellow), mid = new Set(data.alleyMid);
+  const mid = new Set(data.alleyMid);
   for (const c of data.incroci) {
     pos.set(c.id, { x: c.x, y: c.y });
-    const g = el('g', { class: 'cross' + (yellow.has(c.id) ? ' yellow' : ''), 'data-node': c.id }, nodesG);
+    const g = el('g', { class: 'cross', 'data-node': c.id }, nodesG);
     el('rect', { x: c.x - 5, y: c.y - 5, width: 10, height: 10, rx: 1 }, g);
     nodeEl.set(c.id, g);
   }

@@ -8,8 +8,17 @@ const NIGHT = { // dotazione per notte
   3: { carriage: 2, lantern: 1, women: 6, marked: 3 },
   4: { carriage: 1, lantern: 1, women: 4, marked: 1 },
 };
+// Bilanciamento: meno poliziotti in strada = meno carrozze e lanterne per Jack.
+// [notte1, notte2, notte3, notte4] per numero di poliziotti in gioco (5 = dotazione piena).
+const SPECIALS = {
+  5: { carriage: [3, 2, 2, 1], lantern: [2, 2, 1, 1] },
+  4: { carriage: [2, 2, 1, 1], lantern: [2, 1, 1, 1] },
+  3: { carriage: [2, 1, 1, 0], lantern: [1, 1, 1, 0] },
+  2: { carriage: [1, 1, 0, 0], lantern: [1, 0, 0, 0] },
+};
 const MAX_MOVES = 15;
-const MAX_SEATS = 6;
+const MIN_PLAYERS = 3, MAX_PLAYERS = 6;
+const PATROL_TOKENS = 7; // gettoni pattuglia sulla tavola: i colori in gioco + falsi
 
 function shuffle(arr, rng) {
   const a = [...arr];
@@ -18,7 +27,7 @@ function shuffle(arr, rng) {
 }
 
 function createGame() {
-  return { phase: 'LOBBY', seats: [], log: [], version: 0 };
+  return { phase: 'LOBBY', seats: [], log: [], version: 0, maxPlayers: MAX_PLAYERS };
 }
 
 const err = msg => ({ ok: false, error: msg });
@@ -82,17 +91,21 @@ function womanTargets(s, from) {
   return out;
 }
 
+// gettoni pattuglia: uno per colore in gioco, il resto falsi (falso1, falso2, ...)
+function patrolTokens(s) {
+  return [...s.active, ...Array.from({ length: PATROL_TOKENS - s.active.length }, (_, i) => `falso${i + 1}`)];
+}
+
 function patrolSlots(s) { // posizioni ammesse per le pattuglie in questa notte
-  if (s.night === 1) return [...G.YELLOW];
-  const pol = COLORS.map(c => s.police[c]);
-  return [...pol, ...G.YELLOW.filter(y => !pol.includes(y))];
+  return G.CROSSINGS; // regola della casa: le pattuglie vanno su qualsiasi incrocio
 }
 
 // ---------- fasi ----------
 function startNight(s, rng) {
   const n = NIGHT[s.night];
   s.phase = 'WOMEN_PLACE';
-  s.specials = { carriage: n.carriage, lantern: n.lantern };
+  const kit = SPECIALS[s.active.length];
+  s.specials = { carriage: kit.carriage[s.night - 1], lantern: kit.lantern[s.night - 1] };
   s.notebook = null;
   s.jackPos = null;
   s.track = [];
@@ -102,8 +115,8 @@ function startNight(s, rng) {
   s.patrols = [];
   s.hour = 1;
   s.chief = s.chiefTiles[s.night - 1];
-  const i = COLORS.indexOf(s.chief);
-  s.order = [...COLORS.slice(i), ...COLORS.slice(0, i)];
+  const i = s.active.indexOf(s.chief);
+  s.order = [...s.active.slice(i), ...s.active.slice(0, i)];
   s.turn = 0;
   log(s, `Notte ${s.night}. Capo dell'indagine: poliziotto ${s.chief}.`);
   cue(s, 'capo', { color: s.chief, night: s.night });
@@ -171,14 +184,23 @@ function apply(s, cmd, ctx) {
       if (cmd.role !== 'police') me.colors = [];
       return OK;
     }
+    case 'setPlayers': { // l'host sceglie quanti si gioca, da 3 a 6
+      if (phase !== 'LOBBY') return err('La partita è già iniziata.');
+      if (me !== s.seats[0]) return err('Solo chi ha creato la stanza sceglie il numero di giocatori.');
+      const n = Number(cmd.n);
+      if (!Number.isInteger(n) || n < MIN_PLAYERS || n > MAX_PLAYERS) return err(`Da ${MIN_PLAYERS} a ${MAX_PLAYERS} giocatori.`);
+      if (n < s.seats.length) return err(`Al tavolo siete già in ${s.seats.length}.`);
+      s.maxPlayers = n;
+      return OK;
+    }
     case 'pickColor': { // il poliziotto sceglie le sue pedine; un colore = un solo giocatore
       if (phase !== 'LOBBY') return err('La partita è già iniziata.');
       if (me.role !== 'police') return err('Prima scegli di essere un poliziotto.');
       if (!COLORS.includes(cmd.color)) return err('Colore sconosciuto.');
-      if (me.colors.includes(cmd.color)) { me.colors = me.colors.filter(c => c !== cmd.color); return OK; }
+      if (me.colors.includes(cmd.color)) { me.colors = []; return OK; }
       const taken = ownerOf(s, cmd.color);
       if (taken) return err(`Il poliziotto ${cmd.color} è già di ${taken.name}.`);
-      me.colors.push(cmd.color);
+      me.colors = [cmd.color]; // una pedina a testa: i colori non scelti diventano pattuglie false
       return OK;
     }
     case 'start': {
@@ -188,12 +210,14 @@ function apply(s, cmd, ctx) {
       if (!jackSeat(s)) return err('Serve un giocatore che interpreti Jack.');
       if (!cops.length) return err('Serve almeno un poliziotto.');
       if (s.seats.some(p => !p.role)) return err('Tutti devono scegliere un ruolo.');
-      if (cops.some(p => !p.colors.length)) return err('Ogni poliziotto deve scegliere almeno una pedina.');
-      // i colori rimasti liberi vanno a chi ne ha meno
-      for (const c of COLORS.filter(c => !ownerOf(s, c))) cops.reduce((a, b) => (b.colors.length < a.colors.length ? b : a)).colors.push(c);
+      if (s.seats.length !== s.maxPlayers) return err(`Servono ${s.maxPlayers} giocatori al tavolo: ora siete ${s.seats.length}.`);
+      if (cops.some(p => p.colors.length !== 1)) return err('Ogni poliziotto deve scegliere la sua pedina.');
+      s.active = COLORS.filter(c => ownerOf(s, c));
       Object.assign(s, {
         night: 1, crimeScenes: [], history: [], police: null,
-        chiefTiles: shuffle(COLORS, rng).slice(0, 4), phase: 'HIDEOUT',
+        // un Capo per notte tra i colori in gioco; con meno di 4 poliziotti qualcuno torna Capo
+        chiefTiles: [...shuffle(s.active, rng), ...shuffle(s.active, rng), ...shuffle(s.active, rng), ...shuffle(s.active, rng)].slice(0, 4),
+        phase: 'HIDEOUT',
       });
       log(s, 'La partita comincia. Jack sceglie il suo covo.');
       return OK;
@@ -221,18 +245,20 @@ function apply(s, cmd, ctx) {
     }
     case 'patrol': { // trascina un gettone pattuglia: token = colore | 'falso1' | 'falso2'
       if ((e = need('PATROL_PLACE', isPolice, 'Solo la polizia dispone le pattuglie.'))) return err(e);
-      const tokens = [...COLORS, 'falso1', 'falso2'];
-      if (!tokens.includes(cmd.token)) return err('Gettone sconosciuto.');
-      if (cmd.pos !== null && !patrolSlots(s).includes(cmd.pos)) return err('Le pattuglie vanno sugli incroci evidenziati.');
-      s.patrols = s.patrols.filter(p => p.token !== cmd.token && (cmd.pos === null || p.pos !== cmd.pos));
+      if (!patrolTokens(s).includes(cmd.token)) return err('Gettone sconosciuto.');
+      if (COLORS.includes(cmd.token) && !me.colors.includes(cmd.token)) return err(`Il gettone ${cmd.token} lo piazza solo il suo poliziotto.`);
+      if (cmd.pos !== null && !patrolSlots(s).includes(cmd.pos)) return err('Le pattuglie vanno sugli incroci.');
+      const there = cmd.pos !== null && s.patrols.find(p => p.pos === cmd.pos && p.token !== cmd.token);
+      if (there) return err('Su questo incrocio c\'è già un altro gettone pattuglia.');
+      s.patrols = s.patrols.filter(p => p.token !== cmd.token);
       if (cmd.pos !== null) s.patrols.push({ token: cmd.token, pos: cmd.pos, revealed: false });
       return OK;
     }
     case 'confirmPatrols': {
       if ((e = need('PATROL_PLACE', isPolice, 'Solo la polizia dispone le pattuglie.'))) return err(e);
-      if (s.patrols.length !== 7) return err('Servono tutti e 7 i gettoni pattuglia sulla tavola.');
+      if (s.patrols.length !== PATROL_TOKENS) return err(`Servono tutti e ${PATROL_TOKENS} i gettoni pattuglia sulla tavola.`);
       if (s.night > 1) {
-        const pol = COLORS.map(c => s.police[c]);
+        const pol = s.active.map(c => s.police[c]);
         if (!pol.every(p => s.patrols.some(t => t.pos === p))) return err("Ogni ultima posizione dei poliziotti deve avere un gettone.");
       }
       s.phase = 'WOMEN_REVEAL';
@@ -401,7 +427,7 @@ function maybeEndWomenMove(s) {
 function join(s, cmd, ctx) {
   if (seatOf(s, ctx.seatId)) return OK;
   if (s.phase !== 'LOBBY') return err('La partita è già iniziata.');
-  if (s.seats.length >= MAX_SEATS) return err('Il tavolo è pieno (massimo 6 giocatori).');
+  if (s.seats.length >= (s.maxPlayers || MAX_PLAYERS)) return err(`Il tavolo è pieno (${s.maxPlayers || MAX_PLAYERS} giocatori).`);
   const name = String(cmd.name || '').trim().slice(0, 20);
   if (!name) return err('Scegli un nome.');
   s.seats.push({ id: ctx.seatId, name, role: null, colors: [] });
@@ -421,6 +447,7 @@ function view(s, seatId) {
     me: me ? { id: me.id, name: me.name, role: me.role, colors: me.colors } : null,
     seats: s.seats.map(p => ({ id: p.id, name: p.name, role: p.role, colors: p.colors, connected: !!p.connected })),
     host: s.seats[0] && s.seats[0].id,
+    maxPlayers: s.maxPlayers || MAX_PLAYERS, minPlayers: MIN_PLAYERS,
     log: s.log.slice(-60).map(l => l.text),
     events: s.events || [],
   };
@@ -436,7 +463,7 @@ function view(s, seatId) {
     revealedWomen: s.phase === 'CRIME' || s.phase === 'WOMEN_MOVE' || s.phase === 'PATROL_PEEK' ? s.revealedWomen : null,
     patrols: (s.patrols || []).map(p => (isPolice || p.revealed || seeAll ? p : { token: null, pos: p.pos, revealed: false })),
     patrolSlots: s.phase === 'PATROL_PLACE' ? patrolSlots(s) : null,
-    yellow: G.YELLOW,
+    active: s.active,
     searched: s.searched || {}, acted: s.acted || {},
     winner: s.winner || null, reason: s.reason || null,
   });
@@ -456,7 +483,11 @@ function legal(s, me) {
   switch (s.phase) {
     case 'HIDEOUT': if (isJack) L.hideout = G.HIDEOUTS; break;
     case 'WOMEN_PLACE': if (isJack) L.placeWomen = true; break;
-    case 'PATROL_PLACE': if (isPolice) L.patrol = patrolSlots(s); break;
+    case 'PATROL_PLACE': if (isPolice) {
+      L.patrol = patrolSlots(s);
+      L.patrolTokens = patrolTokens(s).filter(t => !COLORS.includes(t) || me.colors.includes(t)); // i tuoi + i falsi
+      L.patrolCover = s.night > 1 ? s.active.map(c => s.police[c]) : []; // posizioni da coprire
+    } break;
     case 'WOMEN_REVEAL': if (isJack) L.revealWomen = true; break;
     case 'CRIME': if (isJack) { L.kill = s.whitePawns; L.killCount = s.night === 3 ? 2 : 1; L.wait = s.hour < 5; } break;
     case 'WOMEN_MOVE': if (isPolice) {
@@ -482,4 +513,4 @@ function legal(s, me) {
   return L;
 }
 
-module.exports = { createGame, apply, view, COLORS, NIGHT, MAX_MOVES, _internal: { jackOptions, womanTargets, patrolSlots } };
+module.exports = { createGame, apply, view, COLORS, NIGHT, SPECIALS, MAX_MOVES, _internal: { jackOptions, womanTargets, patrolSlots, patrolTokens } };

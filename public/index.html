@@ -44,7 +44,18 @@
   <section id="screen-lobby" class="screen sheet-screen" hidden>
     <div class="sheet wide">
       <h1>Sala d'attesa</h1>
-      <p class="lede">Stanza <strong id="lobby-code" class="code"></strong>. Servono un Jack e almeno un poliziotto, da 2 a 6 giocatori.</p>
+      <p class="lede">Stanza <strong id="lobby-code" class="code"></strong>.</p>
+      <div class="players-n">
+        <div id="players-host" class="stack" hidden>
+          <label for="in-players">Giocatori: <output id="players-out" for="in-players"></output></label>
+          <input id="in-players" type="range" min="3" max="6" step="1" list="players-ticks" aria-describedby="players-why">
+          <datalist id="players-ticks"><option value="3"></option><option value="4"></option><option value="5"></option><option value="6"></option></datalist>
+          <div class="ticks" aria-hidden="true"><span>3</span><span>4</span><span>5</span><span>6</span></div>
+          <p id="players-err" class="field-error" role="alert"></p>
+        </div>
+        <p id="players-guest" class="players-guest" hidden></p>
+        <p id="players-why" class="hint"></p>
+      </div>
       <div class="invite">
         <label for="invite-link">Link d'invito</label>
         <div class="row">
@@ -105,14 +116,13 @@
         <button id="a-kill-reset" class="btn ghost" type="button" hidden>Annulla scelta</button>
         <button id="a-peek-skip" class="btn ghost" type="button" hidden>Non scoprire nulla</button>
         <button id="a-stay" class="btn ghost" type="button" hidden>Resta fermo</button>
-        <button id="a-carriage-reset" class="btn ghost" type="button" hidden>Annulla tappa</button>
         <button id="a-next" class="btn primary" type="button" hidden>Prossima notte</button>
       </section>
 
       <!-- Riserva pattuglie (solo polizia) -->
       <section id="reserve" class="box card" hidden>
         <h3>Pattuglie</h3>
-        <p class="hint">Trascina i gettoni sugli incroci evidenziati. Riportali qui per ritirarli.</p>
+        <p class="hint">Trascina il tuo gettone e quelli falsi su un incrocio qualsiasi. Riportali qui per ritirarli.</p>
         <div id="reserve-tokens" class="reserve"></div>
         <button id="a-confirm-patrols" class="btn primary" type="button">Conferma pattuglie</button>
       </section>
@@ -182,6 +192,7 @@
         <h3>Cronaca della notte</h3>
         <ol id="log" class="log" role="log"></ol>
       </section>
+      <button class="btn rules-open" type="button" aria-haspopup="dialog">Regolamento</button>
     </aside>
   </main>
 
@@ -199,7 +210,7 @@
 
   <dialog id="pick-dlg" class="pick-dlg" aria-labelledby="pick-title" aria-describedby="pick-hint">
     <h2 id="pick-title">La tua pedina</h2>
-    <p id="pick-hint" class="hint">Scegli la tua pedina. Muoverai solo quella. Se siete in pochi potete prenderne più di una; quelle libere verranno assegnate all'avvio.</p>
+    <p id="pick-hint" class="hint">Scegli la tua pedina: muoverai solo quella. I colori che nessuno sceglie diventano pattuglie false.</p>
     <div id="pick-grid" class="pick-grid"></div>
     <p id="pick-status" class="field-error" role="alert"></p>
     <div class="row">
@@ -226,9 +237,23 @@
     <p id="cs-sub" class="cs-sub" hidden>Muove e indaga per primo</p>
     <div class="cs-controls">
       <button id="cs-audio" class="btn" type="button" aria-pressed="true"><span class="ico" aria-hidden="true">🔊</span> <span class="lbl sr">Audio</span></button>
-      <button id="cs-skip" class="btn primary" type="button" autofocus>Salta ▸▸</button>
+      <button id="cs-skip" class="btn primary skip-btn" type="button" autofocus>Salta <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1.5 3.2 7.6 8l-6.1 4.8zM8.4 3.2 14.5 8l-6.1 4.8z"/></svg></button>
     </div>
   </dialog>
+
+  <dialog id="via-dlg" class="via-dlg" aria-labelledby="via-title">
+    <p id="via-title" class="via-title">Passando da:</p>
+    <div id="via-grid" class="via-grid"></div>
+  </dialog>
+
+  <dialog id="rules-dlg" class="rules-dlg" aria-label="Regolamento">
+    <div class="rules-frame">
+      <button id="rules-close" class="btn icon rules-x" type="button" aria-label="Chiudi il regolamento"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 3l10 10M13 3 3 13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+      <div id="rules-body" class="rules-body" tabindex="0"></div>
+    </div>
+  </dialog>
+
+  <button class="btn rules-open rules-corner" type="button" aria-haspopup="dialog">Regolamento</button>
 
   <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 

@@ -11,6 +11,7 @@ function setup(rng) {
   run('J', { type: 'join', name: 'Jack' });
   run('A', { type: 'join', name: 'Anna' });
   run('B', { type: 'join', name: 'Bruno' });
+  run('J', { type: 'setPlayers', n: 3 });
   run('J', { type: 'role', role: 'jack' });
   run('A', { type: 'role', role: 'police' });
   run('B', { type: 'role', role: 'police' });
@@ -25,10 +26,10 @@ function copSeatFor(s, color) { return s.seats.find(p => p.colors.includes(color
 function playNightSetup(s, run) {
   run('J', { type: 'placeWomen' });
   const slots = E._internal.patrolSlots(s);
-  const pol = s.police ? E.COLORS.map(c => s.police[c]) : null;
-  const tokens = [...E.COLORS, 'falso1', 'falso2'];
-  const order = pol ? [...pol, ...slots.filter(x => !pol.includes(x))] : slots;
-  tokens.forEach((t, i) => run('A', { type: 'patrol', token: t, pos: order[i] }));
+  const pol = s.police ? s.active.map(c => s.police[c]) : [];
+  const tokens = E._internal.patrolTokens(s);
+  const order = [...pol, ...slots.filter(x => !pol.includes(x))];
+  tokens.forEach((t, i) => run(E.COLORS.includes(t) ? copSeatFor(s, t) : 'A', { type: 'patrol', token: t, pos: order[i] }));
   run('A', { type: 'confirmPatrols' });
   run('J', { type: 'revealWomen' });
 }
@@ -140,10 +141,14 @@ test('gli eventi delle cutscene sono pubblici e non rivelano Jack', () => {
   assert.ok(!ev.includes('"70"') && !ev.includes(':70'), 'il covo non compare negli eventi');
 });
 
-test('i poliziotti scelgono le pedine; i colori liberi vengono distribuiti', () => {
+test('una pedina a testa; i colori non scelti diventano pattuglie false', () => {
   const s = E.createGame();
   const go = (id, cmd) => E.apply(s, cmd, { seatId: id });
   ['J', 'A', 'B'].forEach(id => go(id, { type: 'join', name: id }));
+  assert.equal(go('A', { type: 'setPlayers', n: 3 }).ok, false, 'solo l\'host sceglie');
+  assert.equal(go('J', { type: 'setPlayers', n: 2 }).ok, false, 'minimo 3');
+  assert.ok(go('J', { type: 'setPlayers', n: 3 }).ok);
+  assert.equal(go('X', { type: 'join', name: 'X' }).ok, false, 'tavolo pieno a 3');
   go('J', { type: 'role', role: 'jack' }); go('A', { type: 'role', role: 'police' }); go('B', { type: 'role', role: 'police' });
   assert.equal(go('J', { type: 'pickColor', color: 'blu' }).ok, false, 'Jack non sceglie pedine');
   assert.ok(go('A', { type: 'pickColor', color: 'rosso' }).ok);
@@ -152,8 +157,15 @@ test('i poliziotti scelgono le pedine; i colori liberi vengono distribuiti', () 
   assert.ok(go('B', { type: 'pickColor', color: 'verde' }).ok);
   assert.ok(go('J', { type: 'start' }).ok);
   const A = s.seats.find(p => p.id === 'A'), B = s.seats.find(p => p.id === 'B');
-  assert.ok(A.colors.includes('rosso') && B.colors.includes('verde'));
-  assert.equal(A.colors.length + B.colors.length, 5);
+  assert.deepEqual(A.colors, ['rosso']);
+  assert.deepEqual(B.colors, ['verde']);
+  assert.deepEqual(s.active, ['rosso', 'verde']);
+  assert.deepEqual(E._internal.patrolTokens(s), ['rosso', 'verde', 'falso1', 'falso2', 'falso3', 'falso4', 'falso5']);
+  go('J', { type: 'hideout', num: 70 }); go('J', { type: 'placeWomen' });
+  assert.equal(go('A', { type: 'patrol', token: 'verde', pos: 'I44' }).ok, false, 'il verde lo piazza solo B');
+  assert.ok(go('A', { type: 'patrol', token: 'rosso', pos: 'I12' }).ok, 'qualsiasi incrocio');
+  assert.equal(go('B', { type: 'patrol', token: 'falso1', pos: 'I12' }).ok, false, 'non si scalza il gettone di un collega');
+  assert.equal(s.patrols.find(p => p.pos === 'I12').token, 'rosso');
 });
 
 test('la lanterna attraversa un isolato, mai il canale', () => {
@@ -168,8 +180,16 @@ test('il rientro al covo emette l\'evento della vittoria di notte', () => {
   playNightSetup(s, run);
   run('J', { type: 'kill', targets: [s.whitePawns[0]] });
   s.jackPos = [...G.footAdj.get(70).keys()][0]; // Jack accanto al covo
-  for (const c of E.COLORS) s.police[c] = null;
+  for (const c of s.active) s.police[c] = null;
   run('J', { type: 'jackMove', mode: 'foot', path: [70] });
   assert.equal(s.phase, 'NIGHT_END');
   assert.deepEqual(s.events.at(-1), { id: s.events.at(-1).id, kind: 'rientro', night: 1, final: false });
+});
+
+test('carrozze e lanterne calano con meno poliziotti in gioco', () => {
+  const { s, run } = setup(seeded(5)); // 3 giocatori: 2 poliziotti
+  run('J', { type: 'hideout', num: 70 });
+  assert.deepEqual(s.specials, { carriage: 1, lantern: 1 });
+  for (const n of [2, 3, 4, 5]) assert.equal(E.SPECIALS[n].carriage.length, 4);
+  assert.deepEqual(E.SPECIALS[5], { carriage: [3, 2, 2, 1], lantern: [2, 2, 1, 1] });
 });

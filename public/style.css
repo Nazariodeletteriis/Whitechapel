@@ -15,6 +15,7 @@
   --display: 'IM Fell English SC', Georgia, serif;
   --serif: 'IM Fell English', Georgia, serif;
   --sans: 'Alegreya Sans', system-ui, sans-serif;
+  --news: 'Old Standard TT', 'Times New Roman', serif;
   color-scheme: light;
 }
 
@@ -110,6 +111,15 @@ label { font-weight: 700; }
 .roles .role { flex: 1; }
 .seats .mini { display: flex; gap: 4px; margin-top: 4px; }
 
+/* numero di giocatori: cursore dell'host, riga fissa per gli altri */
+.players-n { display: grid; gap: 4px; }
+#in-players { width: 100%; min-height: 32px; padding: 0; border: 0; background: none; accent-color: var(--blood); cursor: var(--cur-clic, pointer); }
+#players-out { font-variant-numeric: tabular-nums; color: var(--blood); }
+/* i segni 3-6 sotto il cursore: il pollice ha lo stesso margine ai due capi */
+.ticks { display: flex; justify-content: space-between; padding: 0 4px; margin-top: -4px; font: 700 0.85rem var(--sans); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.players-guest { margin: 0; font-weight: 700; }
+#players-err:empty { display: none; }
+
 /* scelta delle pedine: anello e spunta nel colore del poliziotto */
 .pick-dlg { width: min(620px, calc(100% - 32px)); }
 .pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 12px; margin-top: 16px; }
@@ -153,7 +163,6 @@ label { font-weight: 700; }
   --texture: url('/assets/pannello/sfondo-jack.webp');
   --veil: rgb(231 205 165 / 0.44); /* la carta sopra la texture: grana al 56% */
   --masthead: 'UnifrakturMaguntia', 'Old English Text MT', serif;
-  --news: 'Old Standard TT', 'Times New Roman', serif;
   container-type: inline-size;
   overflow-y: auto;
   overflow-wrap: anywhere;
@@ -263,6 +272,9 @@ label { font-weight: 700; }
 .token-btn small { font: 500 0.72rem/1.2 var(--sans); letter-spacing: 0; text-transform: none; color: var(--muted); }
 .token-btn.placed { background: transparent; border-style: dashed; }
 .token-btn[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); }
+/* gettone di un collega: visibile ma bloccato */
+.token-btn[aria-disabled="true"] { background: transparent; border-style: dashed; border-color: var(--line); color: var(--muted); cursor: var(--cur-vietato, not-allowed); }
+.token-btn[aria-disabled="true"] .disc { opacity: 0.55; }
 
 /* area riservata di Jack: carta scura col timbro */
 #panel .private {
@@ -397,8 +409,13 @@ body.drop-bad, body.drop-bad * { cursor: var(--cur-vietato, not-allowed) !import
 .num.clue circle { fill: var(--clue); stroke: #0f4a1f; stroke-width: 3; filter: drop-shadow(0 0 4px rgba(92, 196, 111, 0.95)); }
 .num.inv circle { stroke: var(--ink); stroke-width: 2.6; stroke-dasharray: 3 2; }
 .cross rect { fill: #221914; stroke: #f0e4c8; stroke-width: 1; }
-.cross.yellow rect { stroke: var(--gold); stroke-width: 2.6; }
-.cross.slot rect { stroke: #f0e4c8; stroke-width: 2.6; }
+.cross.cover rect { fill: var(--blood); stroke: #fbf3e2; stroke-width: 2.6; }
+.cover-ring { fill: rgba(168, 36, 31, 0.18); stroke: var(--blood-2); stroke-width: 3; stroke-dasharray: 6 4; }
+.cover-label { font: 800 12px var(--sans); letter-spacing: 0.04em; fill: #fbf3e2; stroke: var(--blood); stroke-width: 3; paint-order: stroke; text-anchor: middle; }
+/* carrozza: percorso in anteprima, tappa cerchiata */
+.via { fill: none; stroke: var(--gold); stroke-width: 3; stroke-dasharray: 7 5; stroke-linecap: round; stroke-linejoin: round; }
+.via-stop { fill: none; stroke: var(--gold); stroke-width: 2.6; }
+.via.off, .via-stop.off { opacity: 0.35; }
 .num.hover-ok circle, .cross.hover-ok rect { stroke: var(--ok); stroke-width: 3.4; }
 .num.hover-bad circle, .cross.hover-bad rect { stroke: var(--blood-2); stroke-width: 3.4; }
 .num.kbd-focus circle, .cross.kbd-focus rect { stroke: var(--gold); stroke-width: 4; }
@@ -430,6 +447,7 @@ body.drop-bad, body.drop-bad * { cursor: var(--cur-vietato, not-allowed) !import
 .piece.lifted { opacity: 0.3; }
 .piece.dim { opacity: 0.5; }
 .piece.pending { opacity: 0.7; }
+.piece.locked { cursor: var(--cur-vietato, not-allowed); }
 .piece.turn image { filter: drop-shadow(0 0 3px #fbf3e2); }
 .piece.patrol circle { fill: var(--pc); stroke: #f0e4c8; stroke-width: 2; }
 .piece.patrol text { font: 700 11px var(--sans); fill: #fbf3e2; text-anchor: middle; pointer-events: none; }
@@ -466,6 +484,65 @@ dialog h2 { font-size: 2rem; color: var(--blood); }
 dialog h3 { margin-top: 16px; }
 dialog .row { margin-top: 20px; }
 
+/* carrozza: popup accanto all'arrivo */
+#via-dlg { position: fixed; inset: auto; margin: 0; width: fit-content; max-width: min(280px, calc(100% - 16px)); padding: 12px 14px; transform-origin: left center; }
+#via-dlg::backdrop { background: rgba(23, 17, 14, 0.25); }
+.via-title { margin: 0 0 8px; font: 700 0.95rem var(--sans); }
+.via-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.via-grid .btn { min-width: 52px; font-variant-numeric: tabular-nums; }
+
+/* ---------- regolamento: pagina di giornale, Old Standard TT ---------- */
+.rules-corner { position: fixed; right: 16px; bottom: 16px; z-index: 5; box-shadow: 0 8px 20px rgba(10, 6, 4, 0.45); }
+body:not([data-screen="entry"], [data-screen="lobby"]) .rules-corner { display: none; }
+/* telefono: il pulsante d'angolo scende sotto il foglio, così non copre i comandi mentre si scorre */
+@media (max-width: 600px) {
+  .sheet-screen { padding-bottom: 88px; }
+  .rules-corner { position: relative; right: auto; bottom: auto; display: block; margin: -68px auto 24px; } /* nel padding in fondo alla schermata */
+}
+#panel .rules-open { justify-self: start; }
+/* desktop: il pannello scorre da sé, il pulsante resta in fondo come piede di pagina */
+@media (min-width: 901px) {
+  #panel { padding-bottom: 0; scroll-padding-bottom: 56px; } /* il focus non finisce sotto la barra */
+  #panel .rules-open { position: sticky; bottom: 0; justify-self: stretch; margin: 0 -20px; border-width: 3px 0 0; border-style: double; border-color: var(--rule); background: var(--paper); }
+}
+#rules-dlg {
+  width: min(760px, calc(100% - 32px)); height: min(88dvh, 960px); max-width: none; max-height: none; padding: 0; overflow: hidden;
+  background-color: #e4d6b8;
+  background-image: linear-gradient(rgb(228 214 184 / 0.4), rgb(228 214 184 / 0.4)), url('/assets/pannello/sfondo-polizia.webp');
+  background-size: auto, 115% 110%; background-position: center; background-blend-mode: normal, multiply;
+  color: #20201b;
+}
+/* la X sta in una riga sua sopra lo scorrimento: non copre mai il testo */
+.rules-frame { display: flex; flex-direction: column; height: 100%; }
+.rules-x { align-self: flex-end; flex: none; margin: 10px 10px 0; display: grid; place-items: center; background: #eee3c9; border-color: #636752; }
+.rules-x svg { display: block; }
+.rules-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 clamp(18px, 5vw, 48px) 40px; font: 1.02rem/1.55 var(--news); }
+.rules-body:focus-visible { outline-offset: -4px; }
+.rules h2 { padding: 0 0 8px; border-bottom: 4px double currentColor; font: 700 clamp(1.8rem, 5vw, 2.5rem)/1.05 var(--news); letter-spacing: -0.01em; color: #6d281f; }
+.rules h3 { display: flex; align-items: center; gap: 10px; margin: 26px 0 6px; font: 700 1.25rem/1.15 var(--news); letter-spacing: 0; color: #20201b; }
+.rules h3::after { content: ''; flex: 1; height: 3px; border-block: 1px solid #636752; }
+.rules h4 { margin: 16px 0 4px; font: italic 700 1.08rem/1.2 var(--news); color: #344435; }
+.rules-lede { font-style: italic; font-size: 1.08rem; }
+.rules p { margin: 12px 0; }
+.rules ul, .rules ol { margin: 6px 0; padding-left: 1.3em; }
+.rules li { margin: 4px 0; }
+.rules li::marker { color: #6d281f; }
+/* dotazione di Jack: filetti sottili, cifre tabellari, sta in larghezza anche su telefono */
+.rules-table { width: 100%; margin: 10px 0 6px; border-collapse: collapse; border-block: 3px double #636752; font: 0.92rem/1.3 var(--news); font-variant-numeric: tabular-nums; }
+.rules-table th { font: 800 0.66rem/1.2 var(--sans); letter-spacing: 0.1em; text-transform: uppercase; color: #404133; text-align: left; }
+.rules-table th, .rules-table td { padding: 5px 6px; border-bottom: 1px solid #938b70; vertical-align: bottom; }
+.rules-table tbody tr:last-child td { border-bottom: 0; }
+.rules-table td:nth-child(n+3) { white-space: nowrap; }
+@media (max-width: 600px) {
+  #rules-dlg { width: calc(100% - 16px); height: calc(100dvh - 16px); }
+  .rules-body { padding-inline: 16px; }
+  .rules ul, .rules ol { padding-left: 1.1em; }
+  .rules-table th, .rules-table td { padding-inline: 3px; }
+  .rules-table { margin-left: -1.1em; width: calc(100% + 1.1em); font-size: 0.86rem; } /* fuori dal rientro dell'elenco */
+  .rules-table th { letter-spacing: 0.04em; }
+  .rules-table :is(th, td):nth-child(4) { padding-left: 8px; } /* le due colonne di cifre non si toccano */
+}
+
 /* ---------- cutscene: a tutto schermo, nel top layer sopra ogni altro dialog ---------- */
 #cutscene {
   width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0;
@@ -491,6 +568,9 @@ dialog .row { margin-top: 20px; }
 #cutscene.caught .cs-caption { font: clamp(2.2rem, 6vw, 4.5rem)/1.05 var(--display); color: #ff7a6b; }
 .cs-controls { position: absolute; z-index: 1; right: 16px; bottom: 16px; display: flex; gap: 8px; cursor: var(--cur-normale, default); }
 .cs-controls .btn:not(.primary) { background: rgba(239, 227, 200, 0.92); }
+/* Salta: testo e icona allineati sul centro, l'icona alla x-height del testo */
+.skip-btn { display: inline-flex; align-items: center; gap: 8px; line-height: 1; }
+.skip-btn svg { flex: none; width: 0.95em; height: 0.95em; fill: currentColor; }
 
 /* Capo: velo sulla plancia, token al centro, testo sotto */
 #cutscene.capo[open] {
