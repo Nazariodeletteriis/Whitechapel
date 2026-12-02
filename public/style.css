@@ -617,3 +617,12 @@ body:not([data-screen="entry"], [data-screen="lobby"]) .rules-corner { display: 
   .seats { grid-template-columns: 1fr; }
   #reserve { order: -1; } /* subito sotto la plancia: il drag resta in vista */
 }
+
+/* modalità sviluppatore (/?dev): barra fissa in alto, volutamente spartana */
+#devbar { position: fixed; bottom: 8px; left: 8px; z-index: 9999; display: flex; flex-wrap: wrap; gap: 4px; align-items: center;
+  max-width: min(620px, calc(100vw - 16px)); padding: 4px 8px; background: #111; color: #eee; font: 12px/1.2 system-ui, sans-serif; border-radius: 6px; opacity: .92; }
+#devbar[hidden] { display: none; }
+#devbar button { font: inherit; padding: 3px 8px; border: 1px solid #555; background: #222; color: #eee; border-radius: 4px; cursor: pointer; }
+#devbar button[aria-pressed="true"] { background: #e3b228; color: #111; border-color: #e3b228; }
+#devbar .turn::before { content: '● '; color: #4caf50; }
+#devbar label { display: flex; gap: 4px; align-items: center; }

@@ -62,8 +62,17 @@ function broadcast(code) {
   }
   for (const sid of socks) {
     const s = io.sockets.sockets.get(sid);
-    if (s) s.emit('state', E.view(r.game, s.data.seatId));
+    if (s) s.emit('state', r.dev ? { ...E.view(r.game, s.data.seatId), dev: devSeats(r) } : E.view(r.game, s.data.seatId));
   }
+}
+
+// Modalità sviluppatore: una sola persona siede a tutti i posti e passa dall'uno all'altro.
+// "turn" = quel posto ha qualcosa da fare adesso.
+function devSeats(r) {
+  return r.game.seats.map(p => ({
+    id: p.id, name: p.name, role: p.role, colors: p.colors,
+    turn: Object.keys(E.view(r.game, p.id).legal || {}).length > 0,
+  }));
 }
 
 function attach(socket, code, seatId) {
@@ -73,9 +82,9 @@ function attach(socket, code, seatId) {
 }
 
 io.on('connection', socket => {
-  socket.on('create', ({ name } = {}, ack = () => {}) => {
+  socket.on('create', ({ name, dev } = {}, ack = () => {}) => {
     const code = newCode();
-    const r = { game: E.createGame(), tokens: {}, seen: {} };
+    const r = { game: E.createGame(), tokens: {}, seen: {}, dev: !!dev };
     const seatId = rid(4), token = rid(16);
     const res = E.apply(r.game, { type: 'join', name }, { seatId });
     if (!res.ok) return ack(res);
@@ -116,6 +125,31 @@ io.on('connection', socket => {
       broadcast(code);
     }
     ack(res);
+  });
+
+  socket.on('dev', ({ action, seatId } = {}, ack = () => {}) => {
+    const { code } = socket.data || {};
+    const r = rooms.get(code);
+    if (!r?.dev) return ack({ ok: false, error: 'Non è una stanza sviluppatore.' });
+    const g = r.game;
+    if (action === 'switch') {
+      if (!g.seats.some(p => p.id === seatId)) return ack({ ok: false, error: 'Posto inesistente.' });
+      socket.data.seatId = seatId;
+    } else if (action === 'fill') { // riempie i posti liberi con agenti finti e assegna ruoli e pedine
+      if (g.phase !== 'LOBBY') return ack({ ok: false, error: 'La partita è già iniziata.' });
+      while (g.seats.length < g.maxPlayers) E.apply(g, { type: 'join', name: `Agente ${g.seats.length}` }, { seatId: rid(4) });
+      for (const p of g.seats) {
+        if (!p.role) E.apply(g, { type: 'role', role: g.seats.some(q => q.role === 'jack') ? 'police' : 'jack' }, { seatId: p.id });
+        if (p.role === 'police' && p.colors.length !== 1) {
+          const free = E.COLORS.find(c => !g.seats.some(q => q.colors.includes(c)));
+          E.apply(g, { type: 'pickColor', color: free }, { seatId: p.id });
+        }
+      }
+      g.version++;
+      persist();
+    } else return ack({ ok: false, error: 'Azione sconosciuta.' });
+    broadcast(code);
+    ack({ ok: true });
   });
 
   socket.on('disconnect', () => { if (socket.data?.code) setTimeout(() => broadcast(socket.data.code), 50); });

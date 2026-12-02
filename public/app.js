@@ -165,7 +165,8 @@ $('form-create').addEventListener('submit', e => {
   if (new URLSearchParams(location.search).get('stanza') && $('in-code').value.trim()) { $('form-join').requestSubmit(); return; }
   const name = readName();
   if (!name) return;
-  socket.emit('create', { name }, res => {
+  // /?dev crea una stanza sviluppatore: una sola persona gioca tutti i posti
+  socket.emit('create', { name, dev: new URLSearchParams(location.search).has('dev') }, res => {
     if (!res?.ok) { $('err-name').textContent = res?.error || 'Impossibile creare la stanza.'; return; }
     entered(res);
   });
@@ -786,8 +787,62 @@ function renderFinal() {
 }
 
 // ---------- render principale ----------
+// ---------- modalità sviluppatore ----------
+// Barra in alto: un pulsante per posto (il punto indica chi ha qualcosa da fare),
+// "Riempi tavolo" in sala d'attesa, "Segui il turno" salta da solo al posto che deve agire.
+const devBar = document.createElement('div');
+devBar.id = 'devbar';
+devBar.hidden = true;
+document.body.appendChild(devBar);
+let devFollow = pref.get('whitechapel-dev-follow', true);
+function devEmit(payload) {
+  socket.emit('dev', payload, res => { if (!res?.ok) toast(res?.error || 'Comando sviluppatore fallito.'); });
+}
+function devSwitch(id) {
+  ui.ctx = ''; // azzera selezioni e popup del posto precedente
+  if (pickDlg.open) pickDlg.close();
+  devEmit({ action: 'switch', seatId: id });
+}
+function renderDev() {
+  devBar.hidden = !S.dev;
+  if (!S.dev) return;
+  const me = S.dev.find(p => p.id === S.me?.id);
+  if (devFollow && S.phase !== 'LOBBY' && me && !me.turn) {
+    const next = S.dev.find(p => p.turn);
+    if (next) { devSwitch(next.id); return; }
+  }
+  const label = document.createElement('strong');
+  label.textContent = 'DEV';
+  const btns = S.dev.map(p => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'devseat' + (p.turn ? ' turn' : '');
+    b.setAttribute('aria-pressed', p.id === S.me?.id);
+    b.textContent = `${p.name} · ${p.role === 'jack' ? 'Jack' : p.role === 'police' ? p.colors.join('') || 'polizia' : '—'}`;
+    b.title = p.turn ? 'Ha qualcosa da fare' : '';
+    b.addEventListener('click', () => devSwitch(p.id));
+    return b;
+  });
+  const follow = document.createElement('label');
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = devFollow;
+  box.addEventListener('change', () => { devFollow = box.checked; pref.set('whitechapel-dev-follow', devFollow); render(); });
+  follow.append(box, ' Segui il turno');
+  const extra = [];
+  if (S.phase === 'LOBBY') {
+    const fill = document.createElement('button');
+    fill.type = 'button';
+    fill.textContent = 'Riempi tavolo';
+    fill.addEventListener('click', () => devEmit({ action: 'fill' }));
+    extra.push(fill);
+  }
+  devBar.replaceChildren(label, ...btns, ...extra, follow);
+}
+
 function render() {
   if (!S) return;
+  renderDev();
   // puntatori del ruolo: dalla scelta del ruolo in sala d'attesa in poi (prima resta quello di sistema)
   document.body.classList.toggle('role-jack', S.me?.role === 'jack');
   document.body.classList.toggle('role-police', S.me?.role === 'police');
