@@ -430,7 +430,8 @@ body.dragging .cross.slot rect { stroke-width: 4.5; filter: drop-shadow(0 0 7px 
 .pulse .tgt { stroke-width: 2.6; }
 .crime circle { fill: rgba(142, 27, 27, 0.35); stroke: var(--blood); stroke-width: 2.4; }
 .crime text { font: 700 9px var(--sans); fill: #fbf3e2; stroke: var(--blood); stroke-width: 3; paint-order: stroke; text-anchor: middle; }
-.hideout circle { fill: none; stroke: var(--ink); stroke-width: 2.2; stroke-dasharray: 4 3; }
+.hideout circle { fill: none; stroke: var(--blood); stroke-width: 3; stroke-dasharray: 5 3; }
+.hideout .house { fill: var(--blood); fill-rule: evenodd; stroke: var(--paper); stroke-width: 1.6; stroke-linejoin: round; paint-order: stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); pointer-events: none; }
 .hideout text { font: 700 8px var(--sans); letter-spacing: 0.12em; fill: var(--paper); stroke: var(--ink); stroke-width: 3; paint-order: stroke; text-anchor: middle; }
 .path { fill: none; stroke: var(--blood); stroke-width: 2; stroke-dasharray: 2 4; opacity: 0.5; }
 .path.last { stroke-width: 3.2; stroke-dasharray: none; opacity: 0.85; }

@@ -723,6 +723,8 @@ function renderBoard(it) {
       const q = board.pos.get(S.hideout);
       const g = mk('g', { class: 'hideout' });
       mk('circle', { cx: q.x, cy: q.y, r: 15 }, g);
+      // casetta sopra il numero: S.hideout arriva solo nella vista di Jack (e a fine partita)
+      mk('path', { class: 'house', transform: `translate(${q.x} ${q.y - 36}) scale(1.6)`, d: 'M0 -10 L11 0 H7.5 V9 H-7.5 V0 H-11 Z M-2.5 9 V3.5 H2.5 V9 Z' }, g);
       mk('text', { x: q.x, y: q.y + 26 }, g).textContent = 'COVO';
     }
     if (S.phase === 'GAME_OVER') {
