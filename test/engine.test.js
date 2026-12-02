@@ -14,6 +14,8 @@ function setup(rng) {
   run('J', { type: 'role', role: 'jack' });
   run('A', { type: 'role', role: 'police' });
   run('B', { type: 'role', role: 'police' });
+  run('A', { type: 'pickColor', color: 'blu' });
+  run('B', { type: 'pickColor', color: 'giallo' });
   run('J', { type: 'start' });
   return { s, run };
 }
@@ -136,4 +138,38 @@ test('gli eventi delle cutscene sono pubblici e non rivelano Jack', () => {
   assert.deepEqual(kinds, ['covo', 'capo', 'omicidio']);
   const ev = JSON.stringify(E.view(s, 'A').events);
   assert.ok(!ev.includes('"70"') && !ev.includes(':70'), 'il covo non compare negli eventi');
+});
+
+test('i poliziotti scelgono le pedine; i colori liberi vengono distribuiti', () => {
+  const s = E.createGame();
+  const go = (id, cmd) => E.apply(s, cmd, { seatId: id });
+  ['J', 'A', 'B'].forEach(id => go(id, { type: 'join', name: id }));
+  go('J', { type: 'role', role: 'jack' }); go('A', { type: 'role', role: 'police' }); go('B', { type: 'role', role: 'police' });
+  assert.equal(go('J', { type: 'pickColor', color: 'blu' }).ok, false, 'Jack non sceglie pedine');
+  assert.ok(go('A', { type: 'pickColor', color: 'rosso' }).ok);
+  assert.equal(go('B', { type: 'pickColor', color: 'rosso' }).ok, false, 'colore già preso');
+  assert.equal(go('J', { type: 'start' }).ok, false, 'B non ha ancora scelto');
+  assert.ok(go('B', { type: 'pickColor', color: 'verde' }).ok);
+  assert.ok(go('J', { type: 'start' }).ok);
+  const A = s.seats.find(p => p.id === 'A'), B = s.seats.find(p => p.id === 'B');
+  assert.ok(A.colors.includes('rosso') && B.colors.includes('verde'));
+  assert.equal(A.colors.length + B.colors.length, 5);
+});
+
+test('la lanterna attraversa un isolato, mai il canale', () => {
+  assert.deepEqual([...G.lanternAdj.get(22)].sort((a, b) => a - b), [2, 3, 13, 34, 35]);
+  for (const ponte of [71, 75, 76]) assert.equal(G.lanternAdj.get(ponte).size, 0);
+});
+
+test('il rientro al covo emette l\'evento della vittoria di notte', () => {
+  const rng = seeded(9);
+  const { s, run } = setup(rng);
+  run('J', { type: 'hideout', num: 70 });
+  playNightSetup(s, run);
+  run('J', { type: 'kill', targets: [s.whitePawns[0]] });
+  s.jackPos = [...G.footAdj.get(70).keys()][0]; // Jack accanto al covo
+  for (const c of E.COLORS) s.police[c] = null;
+  run('J', { type: 'jackMove', mode: 'foot', path: [70] });
+  assert.equal(s.phase, 'NIGHT_END');
+  assert.deepEqual(s.events.at(-1), { id: s.events.at(-1).id, kind: 'rientro', night: 1, final: false });
 });

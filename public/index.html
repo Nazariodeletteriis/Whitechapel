@@ -54,6 +54,7 @@
         <button id="role-jack" class="btn role" type="button" aria-pressed="false">Jack lo Squartatore</button>
         <button id="role-police" class="btn role" type="button" aria-pressed="false">Polizia</button>
       </fieldset>
+      <button id="pick-open" class="btn" type="button" hidden>Cambia pedina</button>
       <button id="btn-start" class="btn primary" type="button">Avvia la partita</button>
       <p id="start-hint" class="hint"></p>
       <button id="exit-lobby" class="btn ghost" type="button">Esci dalla stanza</button>
@@ -183,6 +184,16 @@
     </div>
   </dialog>
 
+  <dialog id="pick-dlg" class="pick-dlg" aria-labelledby="pick-title" aria-describedby="pick-hint">
+    <h2 id="pick-title">La tua pedina</h2>
+    <p id="pick-hint" class="hint">Scegli la tua pedina. Muoverai solo quella. Se siete in pochi potete prenderne più di una; quelle libere verranno assegnate all'avvio.</p>
+    <div id="pick-grid" class="pick-grid"></div>
+    <p id="pick-status" class="field-error" role="alert"></p>
+    <div class="row">
+      <button id="pick-done" class="btn primary" type="button">Fatto</button>
+    </div>
+  </dialog>
+
   <dialog id="inv-dlg" aria-labelledby="inv-title" aria-describedby="inv-hint">
     <h2 id="inv-title"></h2>
     <p id="inv-hint" class="hint"></p>
@@ -196,6 +207,7 @@
 
   <dialog id="cutscene" class="cutscene" aria-labelledby="cs-caption">
     <video id="cs-video" playsinline preload="auto" aria-hidden="true"></video>
+    <canvas id="cs-confetti" class="cs-confetti" aria-hidden="true"></canvas>
     <div id="cs-token" class="cs-token" hidden><img alt="" width="160" height="160"></div>
     <p id="cs-caption" class="cs-caption" aria-live="polite"></p>
     <p id="cs-sub" class="cs-sub" hidden>Muove e indaga per primo</p>

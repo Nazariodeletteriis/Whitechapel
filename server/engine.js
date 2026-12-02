@@ -54,7 +54,7 @@ function jackCarriageTargets(s, from) { // [mid, end], ignora i poliziotti
   }
   return out;
 }
-const jackLanternTargets = (s, from) => [...(G.alleyAdj.get(from) || [])];
+const jackLanternTargets = (s, from) => [...G.lanternAdj.get(from)]; // attraversa un isolato: ignora i poliziotti
 
 function jackOptions(s) {
   const left = MAX_MOVES - movesUsed(s);
@@ -138,6 +138,7 @@ function endGame(s, winner, reason) {
 function nightWon(s) {
   log(s, `Jack è rientrato al covo. La notte ${s.night} va a Jack.`);
   s.history.push({ night: s.night, notebook: s.notebook });
+  cue(s, 'rientro', { night: s.night, final: s.night === 4 });
   if (s.night === 4) { endGame(s, 'jack', 'Jack è sopravvissuto alle quattro notti.'); return; }
   s.night++;
   s.phase = 'NIGHT_END';
@@ -167,6 +168,17 @@ function apply(s, cmd, ctx) {
       if (!['jack', 'police', null].includes(cmd.role)) return err('Ruolo sconosciuto.');
       if (cmd.role === 'jack' && jackSeat(s) && jackSeat(s) !== me) return err('Jack è già stato scelto.');
       me.role = cmd.role;
+      if (cmd.role !== 'police') me.colors = [];
+      return OK;
+    }
+    case 'pickColor': { // il poliziotto sceglie le sue pedine; un colore = un solo giocatore
+      if (phase !== 'LOBBY') return err('La partita è già iniziata.');
+      if (me.role !== 'police') return err('Prima scegli di essere un poliziotto.');
+      if (!COLORS.includes(cmd.color)) return err('Colore sconosciuto.');
+      if (me.colors.includes(cmd.color)) { me.colors = me.colors.filter(c => c !== cmd.color); return OK; }
+      const taken = ownerOf(s, cmd.color);
+      if (taken) return err(`Il poliziotto ${cmd.color} è già di ${taken.name}.`);
+      me.colors.push(cmd.color);
       return OK;
     }
     case 'start': {
@@ -176,8 +188,9 @@ function apply(s, cmd, ctx) {
       if (!jackSeat(s)) return err('Serve un giocatore che interpreti Jack.');
       if (!cops.length) return err('Serve almeno un poliziotto.');
       if (s.seats.some(p => !p.role)) return err('Tutti devono scegliere un ruolo.');
-      cops.forEach(p => { p.colors = []; });
-      COLORS.forEach((c, i) => cops[i % cops.length].colors.push(c));
+      if (cops.some(p => !p.colors.length)) return err('Ogni poliziotto deve scegliere almeno una pedina.');
+      // i colori rimasti liberi vanno a chi ne ha meno
+      for (const c of COLORS.filter(c => !ownerOf(s, c))) cops.reduce((a, b) => (b.colors.length < a.colors.length ? b : a)).colors.push(c);
       Object.assign(s, {
         night: 1, crimeScenes: [], history: [], police: null,
         chiefTiles: shuffle(COLORS, rng).slice(0, 4), phase: 'HIDEOUT',
@@ -295,13 +308,13 @@ function apply(s, cmd, ctx) {
         if (p.length !== 2 || !o.carriage.some(([a, b]) => a === p[0] && b === p[1])) return err('Percorso in carrozza non valido.');
         s.specials.carriage--; cost = 2;
       } else if (cmd.mode === 'lantern') {
-        if (p.length !== 1 || !o.lantern.includes(p[0])) return err('Con la lanterna puoi solo attraversare un vicolo da un capo all\'altro.');
+        if (p.length !== 1 || !o.lantern.includes(p[0])) return err('Con la lanterna puoi solo attraversare un isolato fino a un numero sul suo perimetro.');
         s.specials.lantern--; cost = 1;
       } else return err('Movimento sconosciuto.');
       s.notebook.push(...p);
       s.jackPos = p[p.length - 1];
       for (let i = 0; i < cost; i++) s.track.push(cmd.mode === 'foot' ? 'mossa' : cmd.mode);
-      log(s, cmd.mode === 'foot' ? 'Jack si muove.' : cmd.mode === 'carriage' ? 'Jack prende la carrozza.' : 'Jack accende la lanterna e taglia per un vicolo.');
+      log(s, cmd.mode === 'foot' ? 'Jack si muove.' : cmd.mode === 'carriage' ? 'Jack prende la carrozza.' : 'Jack accende la lanterna e attraversa un isolato.');
       if (cmd.mode !== 'foot') cue(s, cmd.mode === 'carriage' ? 'carrozza' : 'lanterna');
       if (cmd.mode === 'foot' && s.jackPos === s.hideout) { nightWon(s); return OK; }
       if (movesUsed(s) >= MAX_MOVES) { endGame(s, 'police', 'Jack non è rientrato al covo in tempo.'); return OK; }

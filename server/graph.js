@@ -59,6 +59,52 @@ for (const edges of alleyEdges.values()) {
   alleyAdj.get(a).add(b); alleyAdj.get(b).add(a);
 }
 
+// Isolati = facce del grafo planare delle strade (vicoli esclusi). La lanterna porta Jack
+// da un numero a un altro sul perimetro dello stesso isolato. Il canale non è un isolato.
+const blocks = (() => {
+  const out = new Map(), seg = new Map();
+  const addHalf = (u, v, pts) => {
+    seg.set(`${u}>${v}`, pts);
+    if (!out.has(u)) out.set(u, []);
+    out.get(u).push({ v, ang: Math.atan2(pts[1][1] - pts[0][1], pts[1][0] - pts[0][0]) });
+  };
+  for (const t of mappa.tratti) {
+    if (streetType.get(t.strada) === 'vicolo') continue;
+    addHalf(t.da, t.a, t.punti);
+    addHalf(t.a, t.da, [...t.punti].reverse());
+  }
+  for (const l of out.values()) l.sort((a, b) => a.ang - b.ang);
+  const inside = (pts, x, y) => {
+    let c = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const [xi, yi] = pts[i], [xj, yj] = pts[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  };
+  const CANAL = [[500, 452], [700, 450], [900, 440], [1100, 430]]; // punti sull'acqua
+  const used = new Set(), res = [];
+  for (const [u, l] of out) for (const e of l) {
+    let a = u, b = e.v;
+    const ids = [], pts = [];
+    while (!used.has(`${a}>${b}`)) {
+      used.add(`${a}>${b}`);
+      ids.push(a);
+      pts.push(...seg.get(`${a}>${b}`).slice(0, -1));
+      const lb = out.get(b);
+      const nx = lb[(lb.findIndex(x => x.v === a) - 1 + lb.length) % lb.length];
+      a = b; b = nx.v;
+    }
+    let area = 0;
+    for (let i = 0; i < pts.length; i++) { const [x1, y1] = pts[i], [x2, y2] = pts[(i + 1) % pts.length]; area += x1 * y2 - x2 * y1; }
+    if (area <= 0 || CANAL.some(([x, y]) => inside(pts, x, y))) continue; // contorno esterno o canale
+    res.push(ids.filter(id => !isCross(id)).map(id => idToNum.get(id)));
+  }
+  return res;
+})();
+const lanternAdj = new Map(NUMBERS.map(n => [n, new Set(alleyAdj.get(n) || [])]));
+for (const b of blocks) for (const n of b) for (const m of b) if (m !== n) lanternAdj.get(n).add(m);
+
 // Incrocio -> numeri lungo le sue strade fino all'incrocio successivo (indagini della polizia)
 // e incrocio -> incroci raggiungibili con un passo.
 const crossSees = new Map();
@@ -96,5 +142,5 @@ const HIDEOUTS = NUMBERS.filter(n => !RED.includes(n) && !alleyMid.has(n));
 
 module.exports = {
   YELLOW, RED, NUMBERS, HIDEOUTS, CROSSINGS: [...crossings],
-  footAdj, alleyAdj, alleyMid, crossSees, crossAdj, numCross, crossWithin, isCross,
+  footAdj, alleyAdj, lanternAdj, blocks, alleyMid, crossSees, crossAdj, numCross, crossWithin, isCross,
 };
