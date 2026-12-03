@@ -6,6 +6,7 @@ const express = require('express');
 const { createServer } = require('http');
 const { Server } = require('socket.io');
 const E = require('./engine');
+const B = require('./bot');
 const G = require('./graph');
 const mappa = require('./mappa.json');
 
@@ -28,7 +29,7 @@ const io = new Server(http);
 // rooms: code -> { game, tokens: {seatToken: seatId}, seen: {seatId: [cmdId...]} }
 const rooms = new Map();
 try {
-  for (const [code, r] of Object.entries(JSON.parse(fs.readFileSync(SAVE, 'utf8')))) rooms.set(code, r);
+  for (const [code, r] of Object.entries(JSON.parse(fs.readFileSync(SAVE, 'utf8')))) { rooms.set(code, r); setImmediate(() => runBots(code)); }
   console.log(`Ripristinate ${rooms.size} stanze.`);
 } catch { /* nessun salvataggio */ }
 
@@ -74,6 +75,50 @@ function devSeats(r) {
   }));
 }
 
+// ---------- giocatori automatici ----------
+// Un bot agisce dopo una pausa, mai durante una cutscene di un umano (il client segnala 'busy').
+const BOT_NAMES = { jack: ['Jack'], police: ['Ispettore Abberline', 'Sergente Thick', 'Ispettore Reid', 'Ispettore Chandler', 'Sergente Godley'] };
+const BOT_MS = 900, BOT_QUICK_MS = 350, BUSY_MAX_MS = 30000;
+const botTimers = new Map();
+function roomBusy(code) {
+  const socks = io.sockets.adapter.rooms.get(code) || new Set();
+  return [...socks].some(sid => { const b = io.sockets.sockets.get(sid)?.data.busySince; return b && Date.now() - b < BUSY_MAX_MS; });
+}
+function botViews(r) { return r.game.seats.filter(p => p.bot).map(p => ({ seatId: p.id, view: E.view(r.game, p.id) })); }
+function observe(r) { // la memoria della polizia bot vede solo ciò che vede un poliziotto bot
+  const cop = r.game.seats.find(p => p.bot && p.role === 'police');
+  if (cop) B.observe(E.view(r.game, cop.id), r.mem || (r.mem = {}));
+}
+function runBots(code) {
+  const r = rooms.get(code);
+  if (!r || botTimers.has(code) || !r.game.seats.some(p => p.bot)) return;
+  observe(r);
+  const step = B.next(botViews(r), r.mem || (r.mem = {}));
+  if (!step) return;
+  const quick = step.cmd.type === 'patrol' || step.cmd.type === 'search';
+  botTimers.set(code, setTimeout(function tick() {
+    botTimers.delete(code);
+    if (!rooms.has(code)) return;
+    if (roomBusy(code)) { botTimers.set(code, setTimeout(tick, 400)); return; }
+    const now = B.next(botViews(r), r.mem); // lo stato può essere cambiato durante l'attesa
+    if (!now) return;
+    let res = E.apply(r.game, now.cmd, { seatId: now.seatId });
+    if (!res.ok) {
+      console.error('bot rifiutato', now.cmd, res.error);
+      const fb = B.fallback(E.view(r.game, now.seatId));
+      res = fb ? E.apply(r.game, fb, { seatId: now.seatId }) : res;
+      if (!res.ok) { console.error('bot fermo in', r.game.phase); return; }
+    }
+    changed(code);
+  }, quick ? BOT_QUICK_MS : BOT_MS));
+}
+function changed(code) {
+  rooms.get(code).game.version++;
+  persist();
+  broadcast(code);
+  runBots(code);
+}
+
 function attach(socket, code, seatId) {
   socket.data = { code, seatId };
   socket.join(code);
@@ -81,16 +126,37 @@ function attach(socket, code, seatId) {
 }
 
 io.on('connection', socket => {
-  socket.on('create', ({ name, dev } = {}, ack = () => {}) => {
+  // create: { name, mode: 'solo' | 'multi', role: 'jack' | 'police', n: 3..6 }  (/?dev: { name, dev })
+  socket.on('create', ({ name, dev, mode, role, n } = {}, ack = () => {}) => {
     const code = newCode();
-    const r = { game: E.createGame(), tokens: {}, seen: {}, dev: !!dev };
+    const solo = !dev && mode === 'solo';
+    const r = { game: E.createGame(solo ? 'solo' : 'multi'), tokens: {}, seen: {}, dev: !!dev };
+    const g = r.game;
     const seatId = rid(4), token = rid(16);
-    const res = E.apply(r.game, { type: 'join', name }, { seatId });
-    if (!res.ok) return ack(res);
+    const must = res => { if (!res.ok) throw new Error(res.error); };
+    try {
+      must(E.apply(g, { type: 'join', name }, { seatId }));
+      if (!dev) {
+        if (!['jack', 'police'].includes(role)) throw new Error('Scegli Jack o la polizia.');
+        must(E.apply(g, { type: 'setPlayers', n }, { seatId }));
+        must(E.apply(g, { type: 'role', role }, { seatId }));
+      }
+      if (solo) { // i posti restanti vanno ai bot, poi si parte
+        const names = { jack: [...BOT_NAMES.jack], police: [...BOT_NAMES.police] };
+        while (g.seats.length < g.maxPlayers) {
+          const want = g.seats.some(p => p.role === 'jack') ? 'police' : 'jack';
+          const id = rid(4);
+          must(E.apply(g, { type: 'join', name: names[want].shift() }, { seatId: id, bot: true }));
+          must(E.apply(g, { type: 'role', role: want }, { seatId: id }));
+        }
+        must(E.apply(g, { type: 'start' }, { seatId }));
+      }
+    } catch (e) { return ack({ ok: false, error: e.message }); }
     r.tokens[token] = seatId;
     rooms.set(code, r);
     persist();
     attach(socket, code, seatId);
+    runBots(code);
     ack({ ok: true, code, token });
   });
 
@@ -98,7 +164,11 @@ io.on('connection', socket => {
     code = String(code || '').toUpperCase().trim();
     const r = rooms.get(code);
     if (!r) return ack({ ok: false, error: 'Stanza inesistente.' });
-    if (token && r.tokens[token]) { attach(socket, code, r.tokens[token]); return ack({ ok: true, code, token }); }
+    if (token && r.tokens[token]) {
+      if (r.game.seats.some(p => p.id === r.tokens[token])) { attach(socket, code, r.tokens[token]); return ack({ ok: true, code, token }); }
+      delete r.tokens[token]; // il posto è stato liberato (era uscito prima di "Gioca ancora")
+      if (!name) return ack({ ok: false, error: 'Il tuo posto non c\'è più: rientra con il tuo nome.' });
+    }
     const seatId = rid(4), tok = rid(16);
     const res = E.apply(r.game, { type: 'join', name }, { seatId });
     if (!res.ok) return ack(res);
@@ -119,9 +189,7 @@ io.on('connection', socket => {
     try { res = E.apply(r.game, cmd, { seatId }); } catch (e) { console.error(e); res = { ok: false, error: 'Errore interno.' }; }
     if (res.ok) {
       if (cmd.cmdId) { seen.push(cmd.cmdId); if (seen.length > 50) seen.shift(); }
-      r.game.version++;
-      persist();
-      broadcast(code);
+      changed(code);
     }
     ack(res);
   });
@@ -149,6 +217,13 @@ io.on('connection', socket => {
     } else return ack({ ok: false, error: 'Azione sconosciuta.' });
     broadcast(code);
     ack({ ok: true });
+  });
+
+  // il client avvisa quando sta guardando una cutscene: i bot aspettano
+  socket.on('busy', on => {
+    if (!socket.data) return;
+    socket.data.busySince = on ? Date.now() : 0;
+    if (!on && socket.data.code) runBots(socket.data.code);
   });
 
   socket.on('disconnect', () => { if (socket.data?.code) setTimeout(() => broadcast(socket.data.code), 50); });

@@ -34,12 +34,24 @@ const CONFETTI_MS = 2500;
 const CONFETTI_N = 140;
 const CONFETTI_COLORS = ['#a8241f', '#e3b228', '#efe3c8']; // rosso sangue, oro, carta
 const REDUCE = '(prefers-reduced-motion: reduce)';
+// fine partita: video, prima pagina, esito personale, nero con THE END, pulsanti
+const FINAL_CLIP = { police: 'arrestato', jack: 'fuga' };
+const PAPER = { police: ['arresto', 'La Cronaca di Londra: Jack lo Squartatore, il mostro di Whitechapel, è stato arrestato!'],
+  jack: ['fuga', 'La Cronaca di Londra: Jack lo Squartatore, il mostro di Whitechapel, scappa!'] };
+const PAPER_IN_MS = 520;    // il giornale sbattuto sul tavolo
+const PAPER_MS = 2200;      // la prima pagina da sola, prima dell'esito
+const VERDICT_IN_MS = 320;
+const VERDICT_MS = 3600;    // esito in vista; clic o Esc lo accorciano, ma non sotto VERDICT_MIN_MS
+const VERDICT_MIN_MS = 1200;
+const BLACK_MS = 1600;      // dissolvenza lenta al nero
+const THE_END_MS = 1400;
+const ACTIONS_IN_MS = 400;
 
 // I video si scaricano tutti in anticipo: al momento della cutscene partono dalla memoria,
 // senza buffering attraverso il tunnel. Finché un video non è pronto si usa l'URL diretto.
 const videoBlobs = new Map();
 (async () => {
-  for (const k of VIDEO_KINDS) {
+  for (const k of [...VIDEO_KINDS, ...Object.values(FINAL_CLIP)]) {
     // ?v=2: scavalca le copie vecchie rimaste nella cache dei browser (prima valeva 7 giorni)
     try { videoBlobs.set(k, URL.createObjectURL(await (await fetch(`/assets/video/${k}.mp4?v=2`)).blob())); } catch { /* resta l'URL */ }
   }
@@ -85,37 +97,68 @@ const ownerOf = color => S.seats.find(p => p.colors && p.colors.includes(color))
 const isJack = () => S.me?.role === 'jack';
 const isPolice = () => S.me?.role === 'police';
 const nodeLabel = n => (typeof n === 'number' ? `Numero ${n}` : `Incrocio ${n.slice(1)}`);
-const tokenLabel = t => (t.startsWith('falso') ? `Falsa ${t.slice(5)}` : t[0].toUpperCase() + t.slice(1));
+// i poliziotti si chiamano col nome di chi li gioca: il colore resta solo nella pedina
+const copName = c => ownerOf(c)?.name || 'il poliziotto';
+const tokenLabel = t => (t.startsWith('falso') ? `Falsa ${t.slice(5)}` : copName(t));
+const live = p => p.connected || p.bot; // i bot non hanno un socket: per il tavolo sono sempre presenti
 
 function screen(name) {
   for (const s of ['entry', 'lobby', 'game']) show($(`screen-${s}`), s === name);
   document.body.dataset.screen = name;
+  if (name !== 'entry' && entryDlg.open) entryDlg.close();
 }
 
 // ---------- rete ----------
+// arrivo: /?stanza=CODE è un invito (solo il nome), /?dev crea una stanza dove una persona gioca tutti i posti
+let invite = (new URLSearchParams(location.search).get('stanza') || '').toUpperCase();
+const isDev = () => !invite && new URLSearchParams(location.search).has('dev');
+const NO_ANSWER = 'Il server non risponde. Riprova.';
+
 function entered(res) {
   joined = true;
   roomCode = res.code;
+  invite = '';
   session.save({ code: res.code, token: res.token });
   history.replaceState(null, '', `/?stanza=${res.code}`);
+  socket.emit('busy', !!scene); // dopo l'ack il socket è agganciato alla stanza: alla riconnessione riparte da qui
   render(); // lo state arriva prima dell'ack: ridisegna col codice
 }
-function join(payload, fromSaved) {
-  socket.emit('join', payload, res => {
+// errId: la riga d'errore del modulo d'ingresso; null = rientro con la sessione salvata
+function join(payload, errId) {
+  socket.timeout(ACK_TIMEOUT_MS).emit('join', payload, (err, res) => {
     if (res?.ok) { entered(res); return; }
-    if (fromSaved) { session.clear(); screen('entry'); }
-    $('err-code').textContent = res?.error || 'Impossibile entrare.';
-    if (fromSaved) toast('La partita salvata non esiste più.');
+    const msg = err ? NO_ANSWER : res?.error || 'Impossibile entrare.';
+    // senza risposta il posto potrebbe esserci ancora: la sessione resta e si riprova
+    if (!errId && err) { setTimeout(() => { if (!joined && socket.connected) join(payload, null); }, 1500); return; }
+    if (!errId) { // posto perso dopo "Gioca ancora" o stanza chiusa: si rientra col nome nella stessa stanza
+      session.clear();
+      endFinale(); // la vecchia partita sparisce: niente cutscene o fine partita sopra l'ingresso
+      if (scene) stopScene();
+      if (cs.open) cs.close();
+      S = null;
+      invite = payload.code;
+      openEntry();
+      $('err-name').textContent = msg;
+      return;
+    }
+    entryBusy(false);
+    $(errId).textContent = msg;
+  });
+}
+function create(payload, errId) {
+  entryBusy(true);
+  socket.timeout(ACK_TIMEOUT_MS).emit('create', payload, (err, res) => {
+    if (res?.ok) { entered(res); return; }
+    entryBusy(false);
+    $(errId).textContent = err ? NO_ANSWER : res?.error || 'Impossibile creare la stanza.';
   });
 }
 
 socket.on('connect', () => {
   $('net').hidden = true;
   const saved = session.load();
-  const invite = (new URLSearchParams(location.search).get('stanza') || '').toUpperCase();
-  const wantsDev = !invite && new URLSearchParams(location.search).has('dev'); // /?dev = crea una stanza nuova
-  if (saved && !wantsDev && (!invite || saved.code === invite)) join({ code: saved.code, token: saved.token }, true);
-  else if (!S) { screen('entry'); $('in-code').value = invite; }
+  if (saved && !isDev() && (!invite || saved.code === invite)) join({ code: saved.code, token: saved.token }, null);
+  else if (!S) openEntry();
 });
 socket.on('disconnect', () => {
   joined = false;
@@ -136,41 +179,97 @@ socket.on('state', view => {
 
 function send(cmd, optimistic) {
   if (ui.pending) return;
-  if (!socket.connected || !joined) { toast('Sei offline: riprova quando torna la connessione.'); return; }
+  // sopra un modal i toast finiscono sotto il velo: l'errore va nella riga del modal
+  const box = cmd.type === 'setPlayers' ? $('players-err') : cmd.type === 'rematch' ? $('end-status') : null;
+  const say = msg => { if (box) box.textContent = msg; else toast(msg); };
+  if (!socket.connected || !joined) { say('Sei offline: riprova quando torna la connessione.'); return; }
   ui.pending = true;
   ui.optimistic = optimistic || null;
   render();
   socket.timeout(ACK_TIMEOUT_MS).emit('cmd', { ...cmd, cmdId: newId() }, (err, res) => {
     ui.pending = false;
     ui.optimistic = null;
-    // sopra un modal i toast finiscono sotto il velo: l'errore va nella riga del modal
-    const box = $('pick-dlg').open ? $('pick-status') : cmd.type === 'setPlayers' ? $('players-err') : null;
-    const say = msg => { if (box) box.textContent = msg; else toast(msg); };
-    if (err) say('Il server non risponde. Riprova.');
+    if (err) say(NO_ANSWER);
     else if (!res.ok) { say(res.error); ui.kills = []; ui.carriageEnd = null; }
-    else { ui.selected = null; $('pick-status').textContent = ''; $('players-err').textContent = ''; }
+    else { ui.selected = null; $('players-err').textContent = ''; }
     render();
   });
 }
 
-// ---------- ingresso ----------
+// ---------- ingresso: modal a passi ----------
+const entryDlg = $('entry');
+const STEPS = ['name', 'mode', 'setup'];
+const STEP_MS = 240;        // cambio di passo: scivola di poco nella direzione in cui si va
+const CARD_IN_MS = 420;     // card della modalità: entrata sfalsata
+const CARD_STAGGER_MS = 70;
+let step = 'name';
+let mode = 'solo';
+
+function openEntry() {
+  screen('entry');
+  show($('invite-note'), !!invite);
+  $('invite-code').textContent = invite;
+  show($('to-new'), !!invite);
+  show($('by-code'), !invite);
+  $('name-go').textContent = invite ? 'Entra nella stanza' : isDev() ? 'Crea la stanza di prova' : 'Avanti';
+  entryBusy(false);
+  // alla riconnessione il modal è già aperto: passo e nome restano dove sono
+  if (!entryDlg.open) { entryDlg.showModal(); goStep('name', 0); }
+}
+function entryBusy(on) {
+  for (const b of entryDlg.querySelectorAll('[type="submit"]')) b.disabled = on;
+}
+function goStep(to, dir = 1) {
+  step = to;
+  for (const s of STEPS) show($(`step-${s}`), s === to);
+  entryDlg.dataset.step = to;
+  const reduce = matchMedia(REDUCE).matches;
+  if (dir) {
+    $(`step-${to}`).animate(reduce ? [{ opacity: 0 }, { opacity: 1 }]
+      : [{ opacity: 0, transform: `translateX(${dir * 16}px)` }, { opacity: 1, transform: 'none' }],
+    { duration: reduce ? 150 : STEP_MS, easing: EASE_OUT });
+  }
+  // le card entrano una dopo l'altra solo andando avanti: tornando indietro sono già note
+  if (to === 'mode' && dir === 1) {
+    entryDlg.querySelectorAll('.mode-card').forEach((c, i) => c.animate(
+      reduce ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: 'translateY(18px) scale(0.97)' }, { opacity: 1, transform: 'none' }],
+      { duration: reduce ? 150 : CARD_IN_MS, delay: reduce ? 0 : 60 + i * CARD_STAGGER_MS, easing: EASE_OUT, fill: 'backwards' }));
+  }
+  const first = to === 'name' ? $('in-name')
+    : to === 'mode' ? entryDlg.querySelector('.mode-card[aria-pressed="true"]') || entryDlg.querySelector('.mode-card')
+      : entryDlg.querySelector('[name="role"]:checked');
+  first.focus({ preventScroll: true });
+}
+// Esc torna indietro di un passo; il primo passo non si chiude
+entryDlg.addEventListener('cancel', e => {
+  e.preventDefault();
+  const i = STEPS.indexOf(step);
+  if (i > 0) goStep(STEPS[i - 1], -1);
+});
+// il browser può chiudere comunque un modal al secondo Esc: finché si è all'ingresso si riapre
+entryDlg.addEventListener('close', () => { if (document.body.dataset.screen === 'entry') { entryDlg.showModal(); goStep(step, 0); } });
+for (const b of entryDlg.querySelectorAll('[data-back]')) b.addEventListener('click', () => goStep(b.dataset.back, -1));
+
 function readName() {
   const name = $('in-name').value.trim();
   $('err-name').textContent = name ? '' : 'Scrivi un nome (al massimo 20 caratteri).';
   if (!name) $('in-name').focus();
   return name;
 }
-$('form-create').addEventListener('submit', e => {
+$('form-name').addEventListener('submit', e => {
   e.preventDefault();
-  // arrivato da un link d'invito: Invio sul nome entra nella stanza, non ne crea una nuova
-  if (new URLSearchParams(location.search).get('stanza') && $('in-code').value.trim()) { $('form-join').requestSubmit(); return; }
   const name = readName();
   if (!name) return;
-  // /?dev crea una stanza sviluppatore: una sola persona gioca tutti i posti
-  socket.emit('create', { name, dev: new URLSearchParams(location.search).has('dev') }, res => {
-    if (!res?.ok) { $('err-name').textContent = res?.error || 'Impossibile creare la stanza.'; return; }
-    entered(res);
-  });
+  if (invite) { entryBusy(true); join({ code: invite, name }, 'err-name'); return; }
+  if (isDev()) { create({ name, dev: true }, 'err-name'); return; }
+  goStep('mode');
+});
+$('to-new').addEventListener('click', () => {
+  invite = '';
+  history.replaceState(null, '', '/');
+  $('err-name').textContent = '';
+  openEntry();
+  $('in-name').focus();
 });
 $('form-join').addEventListener('submit', e => {
   e.preventDefault();
@@ -179,7 +278,29 @@ $('form-join').addEventListener('submit', e => {
   $('err-code').textContent = valid ? '' : 'Il codice ha 5 caratteri, lettere e numeri.';
   if (!valid) { $('in-code').focus(); return; }
   const name = readName();
-  if (name) join({ code, name }, false);
+  if (name) { entryBusy(true); join({ code, name }, 'err-code'); }
+});
+for (const card of entryDlg.querySelectorAll('.mode-card')) {
+  card.addEventListener('click', () => {
+    mode = card.dataset.mode;
+    for (const c of entryDlg.querySelectorAll('.mode-card')) c.setAttribute('aria-pressed', c === card);
+    setupText();
+    goStep('setup');
+  });
+}
+function setupText() {
+  const n = Number($('in-n').value), solo = mode === 'solo';
+  $('n-out').textContent = n;
+  $('setup-why').textContent = `1 Jack e ${n - 1} poliziotti. ${solo ? 'Gli altri posti li prende il computer.' : 'Poi ricevi il link da mandare agli altri.'}`;
+  $('setup-go').textContent = solo ? 'Inizia la partita' : 'Crea la stanza';
+}
+$('in-n').addEventListener('input', setupText);
+$('step-setup').addEventListener('submit', e => {
+  e.preventDefault();
+  $('err-setup').textContent = '';
+  const name = readName();
+  if (!name) { goStep('name', -1); return; }
+  create({ name, mode, role: new FormData(e.target).get('role'), n: Number($('in-n').value) }, 'err-setup');
 });
 
 // ---------- sala d'attesa ----------
@@ -188,7 +309,7 @@ $('btn-copy').addEventListener('click', async () => {
   catch { $('invite-link').select(); toast('Copia il link selezionato con Ctrl+C.'); }
 });
 $('role-jack').addEventListener('click', () => send({ type: 'role', role: 'jack' }));
-$('role-police').addEventListener('click', () => { if (!isPolice()) send({ type: 'role', role: 'police' }); openPick(); });
+$('role-police').addEventListener('click', () => { if (!isPolice()) send({ type: 'role', role: 'police' }); });
 $('btn-start').addEventListener('click', () => send({ type: 'start' }));
 // numero di giocatori (solo l'host): l'etichetta segue il cursore, il comando parte a cursore fermo
 let playersTimer = 0;
@@ -204,35 +325,7 @@ $('in-players').addEventListener('input', e => {
   playersTimer = setTimeout(fire, 300);
 });
 
-// scelta delle pedine: 5 gettoni costruiti una volta, aggiornati a ogni state (il focus resta)
-const pickDlg = $('pick-dlg');
-function openPick() { $('pick-status').textContent = ''; if (!pickDlg.open) pickDlg.showModal(); }
-for (const c of COLORS) {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = `btn pick c-${c}`;
-  b.dataset.color = c;
-  const img = document.createElement('img');
-  img.src = TOKEN_SRC(`poliziotto-${c}`);
-  img.alt = '';
-  img.width = img.height = 72;
-  const name = document.createElement('span');
-  name.textContent = tokenLabel(c);
-  b.append(img, name, document.createElement('small'));
-  b.addEventListener('click', () => send({ type: 'pickColor', color: c }));
-  $('pick-grid').appendChild(b);
-}
-$('pick-open').addEventListener('click', openPick);
-$('pick-done').addEventListener('click', () => pickDlg.close());
-function renderPick() {
-  for (const b of $('pick-grid').children) {
-    const owner = ownerOf(b.dataset.color), mine = !!owner && owner.id === S.me?.id;
-    b.setAttribute('aria-pressed', mine);
-    b.disabled = !isPolice() || (!!owner && !mine);
-    b.lastChild.textContent = mine ? 'Tua' : owner ? owner.name : 'Libera';
-  }
-}
-
+let autoRole = ''; // posto per cui il ruolo di polizia è già stato chiesto da solo
 function renderLobby() {
   $('lobby-code').textContent = roomCode;
   $('invite-link').value = roomCode ? `${location.origin}/?stanza=${roomCode}` : '';
@@ -244,7 +337,7 @@ function renderLobby() {
   $('players-guest').textContent = `Partita da ${N} giocatori`;
   // il cursore torna al valore del server solo a riposo: niente salti mentre lo si trascina
   if (!playersTimer && !ui.pending) { $('in-players').value = N; $('players-out').textContent = N; }
-  $('players-why').textContent = `Siete ${N}: 1 Jack e ${N - 1} poliziotti. I colori che nessuno sceglie diventano pattuglie false.`;
+  $('players-why').textContent = `Siete ${N}: 1 Jack e ${N - 1} poliziotti. Le pedine della polizia senza giocatore diventano pattuglie false.`;
   const list = $('seats');
   list.replaceChildren();
   for (let i = 0; i < Math.max(N, S.seats.length); i++) {
@@ -256,13 +349,13 @@ function renderLobby() {
     const meta = document.createElement('span');
     const colors = p.role === 'police' ? p.colors || [] : [];
     meta.textContent = [
-      p.role === 'jack' ? 'Jack' : p.role === 'police' ? `Polizia (${colors.join(', ') || 'pedina da scegliere'})` : 'Ruolo da scegliere',
-      i === 0 ? 'ospite' : null,
-      p.connected ? 'connesso' : 'disconnesso',
+      p.role === 'jack' ? 'Jack' : p.role === 'police' ? 'Polizia' : 'Sceglie il ruolo',
+      i === 0 ? 'ha creato la stanza' : null,
+      live(p) ? 'connesso' : 'disconnesso',
     ].filter(Boolean).join(', ');
-    li.className = p.connected ? '' : 'off';
+    li.className = live(p) ? '' : 'off';
     li.append(name, meta);
-    if (colors.length) { // i colori sono già nel testo: le miniature sono decorative
+    if (colors.length) { // la pedina colorata è solo un indizio visivo: il ruolo è nel testo
       const mini = document.createElement('span');
       mini.className = 'mini';
       for (const c of colors) {
@@ -277,6 +370,8 @@ function renderLobby() {
     list.appendChild(li);
   }
   const jackTaken = S.seats.some(p => p.role === 'jack' && p.id !== S.me?.id);
+  // chi entra con Jack già preso fa il poliziotto: la pedina la assegna il server
+  if (joined && S.me && !S.me.role && jackTaken && !ui.pending && autoRole !== S.me.id) { autoRole = S.me.id; send({ type: 'role', role: 'police' }); }
   $('role-jack').setAttribute('aria-pressed', isJack());
   $('role-police').setAttribute('aria-pressed', isPolice());
   $('role-jack').disabled = jackTaken || ui.pending;
@@ -286,13 +381,10 @@ function renderLobby() {
   const free = N - S.seats.length;
   const missing = free > 0 ? `Mancano ${free === 1 ? '1 giocatore' : `${free} giocatori`}: siete ${S.seats.length} su ${N}.`
     : !S.seats.some(p => p.role === 'jack') ? 'Serve un giocatore che interpreti Jack.'
-      : S.seats.some(p => !p.role) ? 'Tutti devono scegliere un ruolo.'
-        : S.seats.some(p => p.role === 'police' && p.colors?.length !== 1) ? 'Ogni poliziotto deve scegliere la sua pedina.' : '';
+      : S.seats.some(p => !p.role) ? 'Tutti devono scegliere un ruolo.' : '';
   show($('btn-start'), host);
   $('btn-start').disabled = !!missing || ui.pending;
   $('start-hint').textContent = host ? missing : `In attesa che ${seatName(S.host)} avvii la partita.`;
-  show($('pick-open'), isPolice());
-  renderPick();
 }
 
 // ---------- interazione: cosa posso muovere e dove ----------
@@ -379,7 +471,7 @@ function reason(key, node, it) {
     if (key.startsWith('pat:') && ph === 'PATROL_PLACE' && isPolice()) return lockedWhy(key.slice(4));
     if (key.startsWith('pol:')) {
       if (!isPolice()) return 'Le pedine della polizia non sono tue.';
-      if (ph === 'HUNT_POLICE_MOVE') return `Non è il tuo turno: ora muove il poliziotto ${S.turnColor}.`;
+      if (ph === 'HUNT_POLICE_MOVE') return `Non è il tuo turno: ora muove ${copName(S.turnColor)}.`;
       return 'Non è il tuo turno: i poliziotti si muovono dopo Jack.';
     }
     if (key.startsWith('w:')) {
@@ -400,7 +492,7 @@ function reason(key, node, it) {
     case 'WOMEN_MOVE': return 'Destinazione vietata: non adiacente, occupata, accanto a una pattuglia o su una scena del crimine.';
     case 'PATROL_PLACE': {
       const other = S.patrols.find(p => p.pos === node);
-      return other ? `Lì c'è già il gettone ${tokenLabel(other.token).toLowerCase()}: lo sposta ${ownerOf(other.token)?.name || 'il suo poliziotto'}.` : 'Le pattuglie vanno su un incrocio.';
+      return other ? `Lì c'è già una pattuglia: ${lockedWhy(other.token)}` : 'Le pattuglie vanno su un incrocio.';
     }
     default: return 'Destinazione non valida.';
   }
@@ -471,8 +563,8 @@ function turnText() {
         : ui.mode === 'lantern' ? 'Lanterna: attraversa l\'isolato fino a un numero sul suo bordo.' : 'A piedi: un numero vicino. Torna al covo per vincere la notte.';
       return ['Muovi Jack', `Trascina Jack, oppure tocca Jack e poi la destinazione. ${how}`];
     }
-    case 'HUNT_POLICE_MOVE': return mine ? [`Muovi il poliziotto ${c}`, 'Trascinalo (o toccalo e poi tocca l\'incrocio) fino a due incroci di distanza, oppure premi Resta fermo.'] : [`Ora tocca al poliziotto ${c}`, `${owner?.name || '?'} muove il poliziotto ${c}.`];
-    case 'HUNT_POLICE_ACT': return mine ? [`Il poliziotto ${c} indaga`, 'Premi INVESTIGARE: cerca indizi sui numeri evidenziati o tenta un arresto.'] : [`Ora tocca al poliziotto ${c}`, `${owner?.name || '?'} indaga con il poliziotto ${c}.`];
+    case 'HUNT_POLICE_MOVE': return mine ? ['Muovi il tuo poliziotto', 'Trascinalo (o toccalo e poi tocca l\'incrocio) fino a due incroci di distanza, oppure premi Resta fermo.'] : [`Ora tocca a ${copName(c)}`, `${copName(c)} muove il suo poliziotto.`];
+    case 'HUNT_POLICE_ACT': return mine ? ['Tocca a te indagare', 'Premi INVESTIGARE: cerca indizi sui numeri evidenziati o tenta un arresto.'] : [`Ora indaga ${copName(c)}`, `${copName(c)} cerca indizi o tenta un arresto.`];
     case 'NIGHT_END': return ['La notte è finita', 'Jack è rientrato al covo. Chiunque può avviare la notte seguente.'];
     case 'GAME_OVER': return [S.winner === 'jack' ? 'Vince Jack' : 'Vince la polizia', S.reason || ''];
     default: return ['', ''];
@@ -533,7 +625,7 @@ function renderPanel(it) {
       b.classList.toggle('placed', !!placed);
       b.setAttribute('aria-disabled', locked);
       b.setAttribute('aria-pressed', ui.selected === `pat:${t}`);
-      b.querySelector('small').textContent = [locked && `lo piazza ${ownerOf(t)?.name || '?'}`, placed ? `su ${placed.pos.slice(1)}` : !locked && 'in riserva'].filter(Boolean).join(', ');
+      b.querySelector('small').textContent = [locked && 'non tua', placed ? `su ${placed.pos.slice(1)}` : !locked && 'in riserva'].filter(Boolean).join(', ');
     }
     $('a-confirm-patrols').disabled = S.patrols.length !== PATROL_N || ui.pending;
   }
@@ -548,12 +640,12 @@ function renderPanel(it) {
       const li = document.createElement('li');
       li.className = [i === now && 'now', c === S.chief && 'chief'].filter(Boolean).join(' ');
       if (i === now) li.setAttribute('aria-current', 'step');
-      const img = document.createElement('img'); // il colore è già nel nome: miniatura decorativa
+      const img = document.createElement('img'); // il nome è nel testo: la pedina colorata è decorativa
       img.src = TOKEN_SRC(`poliziotto-${c}`);
       img.alt = '';
       img.width = img.height = 26;
       const name = document.createElement(c === S.chief ? 'strong' : 'span');
-      name.textContent = tokenLabel(c) + (c === S.chief ? ' · Capo' : '');
+      name.textContent = copName(c) + (S.me?.colors?.includes(c) ? ' (tu)' : '') + (c === S.chief ? ' · Capo' : '');
       const st = document.createElement('small');
       st.className = 'stamp-small';
       if (hunt) st.textContent = i < now ? (act ? 'Ha indagato' : 'Mosso') : i === now ? 'In corso' : act ? 'Mosso' : 'In attesa';
@@ -568,7 +660,7 @@ function renderPanel(it) {
     $('a-investigate').setAttribute('aria-expanded', !!I && ui.inv !== null);
     $('a-investigate').classList.toggle('attn', !!I && ui.inv === null);
     $('inv-why').textContent = !act ? `Si indaga dopo che tutti i poliziotti si sono mossi (${now}/${S.order.length} mossi).`
-      : I ? `Tocca a te: indaga col poliziotto ${S.turnColor}.` : `Ora indaga il poliziotto ${S.turnColor}.`;
+      : I ? 'Tocca a te: indaga.' : `Ora indaga ${copName(S.turnColor)}.`;
     show($('inv-choices'), !!I && ui.inv !== null);
     show($('a-end'), !!I);
     if (I) {
@@ -585,13 +677,12 @@ function renderPanel(it) {
     const li = document.createElement('li');
     const turn = (p.role === 'jack' && ['HUNT_JACK', 'HIDEOUT', 'WOMEN_PLACE', 'WOMEN_REVEAL', 'CRIME', 'PATROL_PEEK'].includes(S.phase))
       || (S.turnColor && p.colors?.includes(S.turnColor));
-    li.className = (p.connected ? '' : 'off') + (turn ? ' now' : '');
-    const name = document.createElement(p.connected ? 'strong' : 'span');
+    li.className = (live(p) ? '' : 'off') + (turn ? ' now' : '');
+    const name = document.createElement(live(p) ? 'strong' : 'span');
     name.textContent = `${p.name}${p.id === S.me?.id ? ' (tu)' : ''}`;
     const st = document.createElement('small');
     st.className = 'stamp-small';
-    const role = p.role === 'jack' ? 'Jack' : `Polizia: ${(p.colors || []).join(', ')}`;
-    st.textContent = [role, turn && 'in corso', !p.connected && 'disconnesso'].filter(Boolean).join(' · ');
+    st.textContent = [p.role === 'jack' ? 'Jack' : 'Polizia', turn && 'in corso', !live(p) && 'disconnesso'].filter(Boolean).join(' · ');
     li.append(name, ' ', st); // lo spazio tiene separati nome e ruolo per i lettori di schermo
     return li;
   }));
@@ -646,8 +737,8 @@ $('kbd-go').addEventListener('click', () => {
 
 function pieceTitle(key) {
   if (key === 'jack') return 'Jack';
-  if (key.startsWith('pol:')) return `Poliziotto ${key.slice(4)}`;
-  if (key.startsWith('pat:')) return `Pattuglia ${tokenLabel(key.slice(4))}`;
+  if (key.startsWith('pol:')) return `Poliziotto di ${copName(key.slice(4))}`;
+  if (key.startsWith('pat:')) return key.startsWith('pat:falso') ? `Pattuglia ${tokenLabel(key.slice(4)).toLowerCase()}` : `Pattuglia di ${copName(key.slice(4))}`;
   if (key.startsWith('w:')) return `Pedina bianca in ${pieceAt.get(key)}`;
   return key;
 }
@@ -680,14 +771,14 @@ function renderBoard(it) {
   if (S.police) {
     const dim = PRE_HUNT.has(S.phase);
     if (!dim || S.phase === 'PATROL_PLACE') for (const c of COLORS) if (S.police[c]) put(`pol:${c}`, S.police[c], TOKEN_SRC(`poliziotto-${c}`),
-      dim ? `Ultima posizione del poliziotto ${c}: serve una pattuglia` : `Poliziotto ${c}${c === S.turnColor ? ', di turno' : ''}`,
+      dim ? `Ultima posizione di ${copName(c)}: serve una pattuglia` : `${copName(c)}${c === S.turnColor ? ', di turno' : ''}`,
       { cls: dim ? 'dim' : c === S.turnColor ? 'turn' : '' });
   }
   for (const p of S.patrols || []) {
     if (!p.pos) continue;
     const key = p.token ? `pat:${p.token}` : `pat@${p.pos}`;
     const label = !p.token ? '?' : p.token.startsWith('falso') ? 'F' : 'P';
-    const title = !p.token ? 'Pattuglia coperta' : p.token.startsWith('falso') ? 'Pattuglia falsa' : `Pattuglia ${p.token}`;
+    const title = !p.token ? 'Pattuglia coperta' : p.token.startsWith('falso') ? 'Pattuglia falsa' : `Pattuglia di ${copName(p.token)}`;
     put(key, p.pos, '', title, { cls: `patrol ${discClass(key)}`, label });
   }
   if (S.jackPos != null) put('jack', S.jackPos, TOKEN_SRC('jack'), isJack() ? 'Jack, lo vedi solo tu' : 'Jack');
@@ -778,15 +869,27 @@ function finalNights() {
   return nights;
 }
 
-function renderFinal() {
-  const dlg = $('final');
-  if (S.phase !== 'GAME_OVER') { if (dlg.open) dlg.close(); ui.finalSeen = false; return; }
+// "Il percorso di Jack": covo e mosse di tutte le notti, aperto dalla fine della sequenza finale
+function openPath() {
   $('final-title').textContent = S.winner === 'jack' ? 'Vince Jack' : 'Vince la polizia';
   $('final-reason').textContent = S.reason || '';
   $('final-hideout').textContent = S.hideout != null ? `Il covo era al numero ${S.hideout}.` : '';
   fillHistory($('final-path'), finalNights());
-  // l'arresto riuscito arriva con il suo video: il finale aspetta la fine della coda
-  if (!ui.finalSeen && !scene && !queue.length) { ui.finalSeen = true; dlg.showModal(); }
+  $('final').showModal();
+}
+// la sequenza finale entra in coda dopo tutto il resto: l'arresto riuscito ha prima il suo video
+function queueFinale() {
+  // a scheda nascosta si aspetta: chi torna deve vedere l'esito, non solo i pulsanti
+  if (S?.phase === 'GAME_OVER' && !ui.finalSeen && !scene && !queue.length && !document.hidden) { ui.finalSeen = true; queue.push({ kind: 'finale' }); }
+}
+document.addEventListener('visibilitychange', render);
+// nuova partita (rematch) o ritorno in sala d'attesa: la sequenza si chiude e il tavolo riparte pulito
+function endFinale() {
+  ui.finalSeen = false;
+  ui.ctx = '';
+  queue.length = 0;
+  if ($('final').open) $('final').close();
+  if (scene?.e.kind === 'finale') { stopScene(); cs.close(); }
 }
 
 // ---------- render principale ----------
@@ -803,7 +906,6 @@ function devEmit(payload) {
 }
 function devSwitch(id) {
   ui.ctx = ''; // azzera selezioni e popup del posto precedente
-  if (pickDlg.open) pickDlg.close();
   devEmit({ action: 'switch', seatId: id });
 }
 function renderDev() {
@@ -821,7 +923,7 @@ function renderDev() {
     b.type = 'button';
     b.className = 'devseat' + (p.turn ? ' turn' : '');
     b.setAttribute('aria-pressed', p.id === S.me?.id);
-    b.textContent = `${p.name} · ${p.role === 'jack' ? 'Jack' : p.role === 'police' ? p.colors.join('') || 'polizia' : '—'}`;
+    b.textContent = `${p.name} · ${p.role === 'jack' ? 'Jack' : p.role === 'police' ? 'polizia' : 'senza ruolo'}`;
     b.title = p.turn ? 'Ha qualcosa da fare' : '';
     b.addEventListener('click', () => devSwitch(p.id));
     return b;
@@ -845,19 +947,19 @@ function renderDev() {
 
 function render() {
   if (!S) return;
+  if (ui.finalSeen && S.phase !== 'GAME_OVER') endFinale(); // prima del return della sala d'attesa
   renderDev();
   // puntatori del ruolo: dalla scelta del ruolo in sala d'attesa in poi (prima resta quello di sistema)
   document.body.classList.toggle('role-jack', S.me?.role === 'jack');
   document.body.classList.toggle('role-police', S.me?.role === 'police');
   if (S.phase === 'LOBBY') { screen('lobby'); renderLobby(); return; }
-  if (pickDlg.open) pickDlg.close(); // partita avviata mentre sceglieva
   screen('game');
   const ctx = `${S.phase}|${S.night}|${S.turnColor}|${S.hour}`;
   if (ctx !== ui.ctx) {
     ui.ctx = ctx;
     Object.assign(ui, { selected: null, carriageEnd: null, hover: null, kills: [], inv: null, kbdTarget: null });
     if (viaDlg.open) viaDlg.close();
-    if (S.phase === 'HUNT_POLICE_ACT' && S.legal?.investigate) toast(`Tocca a te indagare col poliziotto ${S.turnColor}`);
+    if (S.phase === 'HUNT_POLICE_ACT' && S.legal?.investigate) toast('Tocca a te indagare');
   }
   if (ui.mode !== 'foot' && !(S.specials?.[ui.mode] > 0)) ui.mode = 'foot';
   if (!board) return; // la plancia arriva da /api/board
@@ -866,7 +968,8 @@ function render() {
   renderBoard(it);
   renderPanel(it);
   renderInv();
-  renderFinal();
+  queueFinale();
+  playNext();
 }
 
 // ---------- pulsanti di gioco ----------
@@ -890,7 +993,13 @@ on('a-arrest', () => openInv('arrest'));
 on('a-end', () => send({ type: 'endAction' }));
 on('final-close', () => $('final').close());
 const leave = () => { session.clear(); location.href = '/'; };
-on('final-new', leave);
+on('end-exit', leave);
+on('end-path', openPath);
+on('end-again', () => {
+  $('end-status').textContent = '';
+  if (S.legal?.rematch) send({ type: 'rematch' }); // la sequenza si chiude quando arriva il nuovo state
+  else $('end-status').textContent = `In attesa che ${seatName(S.host)} faccia ripartire la partita.`;
+});
 on('exit-lobby', leave);
 on('exit-game', () => { if (confirm('Uscire dalla stanza? Potrai rientrare solo con un nuovo posto, a partita non iniziata.')) leave(); });
 for (const b of document.querySelectorAll('.mode')) {
@@ -911,7 +1020,7 @@ document.addEventListener('keydown', e => {
 });
 
 // riserva: ricostruita solo quando cambiano i colori in gioco (il focus sopravvive ai render)
-const lockedWhy = t => `Il gettone ${tokenLabel(t).toLowerCase()} lo piazza ${ownerOf(t)?.name || 'il suo poliziotto'}.`;
+const lockedWhy = t => (t.startsWith('falso') ? 'le pattuglie false le spostano i poliziotti.' : `questa la dispone ${copName(t)}.`);
 let reserveSig = '';
 function buildReserve() {
   const tokens = [...S.active, ...Array.from({ length: PATROL_N - S.active.length }, (_, i) => `falso${i + 1}`)];
@@ -932,7 +1041,7 @@ function reserveToken(t) {
   b.append(disc, name, document.createElement('small'));
   const locked = () => b.getAttribute('aria-disabled') === 'true';
   b.addEventListener('click', () => {
-    if (locked()) { toast(lockedWhy(t)); return; }
+    if (locked()) { toast(`Pattuglia bloccata: ${lockedWhy(t)}`); return; }
     ui.selected = ui.selected === `pat:${t}` ? null : `pat:${t}`; render();
   });
   b.addEventListener('pointerdown', e => { if (!ui.pending && !locked()) board?.pressExternal(`pat:${t}`, '', e); });
@@ -1023,7 +1132,7 @@ function openInv(mode) {
   const nums = [...(board.data.crossSees[I.from] || [])].sort((a, b) => a - b);
   ui.invDlg = { mode, color: I.color, tried: null, closing: null };
   invDlg.dataset.mode = mode;
-  $('inv-title').textContent = mode === 'search' ? `Cerca indizi col poliziotto ${I.color}` : `Arresto col poliziotto ${I.color}`;
+  $('inv-title').textContent = mode === 'search' ? 'Cerca indizi' : 'Tenta un arresto';
   $('inv-hint').textContent = mode === 'search' ? 'Scegli un numero vicino al poliziotto. Al primo indizio la ricerca finisce.'
     : 'Un solo tentativo: se Jack è lì, la partita finisce.';
   $('inv-status').textContent = '';
@@ -1093,8 +1202,9 @@ function takeEvents(events = []) {
   if (lastEvent === null) { lastEvent = top; return; } // primo state: niente repliche
   for (const e of events) {
     if (e.id <= lastEvent) continue;
-    if (e.kind === 'indizio') toast(`Il poliziotto ${e.color} trova una traccia al numero ${e.num}!`);
-    else if (VIDEO_KINDS.has(e.kind) || e.kind === 'capo' || e.kind === 'rientro') queue.push(e);
+    if (e.kind === 'indizio') toast(`${copName(e.color)} trova una traccia al numero ${e.num}!`);
+    // il rientro dell'ultima notte non ha scena sua: lo racconta la sequenza finale
+    else if (VIDEO_KINDS.has(e.kind) || e.kind === 'capo' || (e.kind === 'rientro' && !e.final)) queue.push(e);
   }
   lastEvent = Math.max(lastEvent, top);
   if (queue.length > 2) queue.splice(1, queue.length - 2); // arretrati: il primo e l'ultimo
@@ -1107,11 +1217,14 @@ function caption(e) {
     case 'omicidio': return 'Un grido squarcia la notte';
     case 'carrozza': return 'Una carrozza sfreccia nel buio';
     case 'lanterna': return 'Una lanterna rischiara un vicolo';
-    case 'investiga': return `Il poliziotto ${e.color} indaga…`;
-    case 'arresto': return `Il poliziotto ${e.color} tenta l'arresto al ${e.num}…`;
+    case 'investiga': return `${copName(e.color)} indaga…`;
+    case 'arresto': return `${copName(e.color)} tenta l'arresto al ${e.num}…`;
     case 'capo': return S.me?.colors?.includes(e.color) ? 'Sei tu il Capo della polizia per questa notte'
-      : `Notte ${e.night} · Il poliziotto ${e.color} (${ownerOf(e.color)?.name || '?'}) è il Capo della polizia`;
+      : `Notte ${e.night} · ${copName(e.color)} è il Capo della polizia`;
     case 'rientro': return 'Jack è tornato al suo covo…';
+    case 'finale': return S.winner === 'jack' ? 'Jack svanisce nella nebbia, per sempre'
+      : S.how === 'arresto' ? 'Jack lo Squartatore è in manette' : S.how === 'bloccato' ? 'Jack è circondato, senza vie di fuga'
+        : 'L\'alba sorprende Jack lontano dal covo';
     default: return '';
   }
 }
@@ -1121,21 +1234,22 @@ const setCaption = t => { $('cs-caption').textContent = t; };
 function brief(e) {
   if (e.kind === 'arresto') return `${caption(e)} ${outcome(e, true)}`;
   if (e.kind === 'capo') return S.me?.colors?.includes(e.color) ? 'Sei tu il Capo della polizia per questa notte'
-    : `Il poliziotto ${e.color} è il Capo della polizia per questa notte`;
+    : `${copName(e.color)} è il Capo della polizia per questa notte`;
   return caption(e);
 }
 
-// unico punto di uscita dalla coda: a cutscene spente niente overlay, tranne la vittoria (è un esito)
+// unico punto di uscita dalla coda: a cutscene spente niente overlay, tranne gli esiti (vittoria della notte, fine partita)
+const OUTCOMES = new Set(['rientro', 'finale']);
 function playNext() {
   if (scene) return;
-  while (queue.length && !$('pref-cutscene').checked && queue[0].kind !== 'rientro') toast(brief(queue.shift()));
+  while (queue.length && !$('pref-cutscene').checked && !OUTCOMES.has(queue[0].kind)) toast(brief(queue.shift()));
   if (queue.length && !invDlg.open) startScene(queue.shift());
 }
 function startScene(e) {
   const still = document.hidden || matchMedia(REDUCE).matches;
   const capo = e.kind === 'capo';
   scene = { e, still };
-  cs.classList.remove('leaving', 'caught', 'drawn', 'win');
+  resetStage();
   cs.classList.toggle('capo', capo);
   cs.classList.toggle('still', still);
   show(vid, !capo);
@@ -1144,10 +1258,11 @@ function startScene(e) {
   $('cs-sub').textContent = 'Muove e indaga per primo';
   setCaption(caption(e));
   syncAudio();
-  if (!cs.open) cs.showModal();
+  if (!cs.open) { cs.showModal(); socket.emit('busy', true); } // i bot aspettano chi guarda
   if (capo) { drawCapo(scene); return; }
-  if (!$('pref-cutscene').checked) { showWin(); return; } // qui arriva solo il rientro
-  const clip = e.kind === 'rientro' ? 'covo' : e.kind;
+  if (e.kind === 'finale') paperImg(); // il giornale si carica mentre gira il video
+  if (!$('pref-cutscene').checked) { if (e.kind === 'finale') showPaper(); else showWin(); return; } // qui arrivano solo gli esiti
+  const clip = e.kind === 'rientro' ? 'covo' : e.kind === 'finale' ? FINAL_CLIP[winSide()] : e.kind;
   vid.poster = `/assets/video/${clip}.jpg?v=2`;
   if (still) { stillFrame(scene); return; }
   vid.src = videoBlobs.get(clip) || `/assets/video/${clip}.mp4?v=2`;
@@ -1166,7 +1281,8 @@ function stillFrame(sc) {
 // fine, salto o blocco del video: gli esiti (arresto, vittoria) non si saltano
 function afterVideo() {
   if (!scene) return;
-  if (scene.e.kind === 'arresto' && !scene.outcome) showOutcome();
+  if (scene.e.kind === 'finale') advanceFinale();
+  else if (scene.e.kind === 'arresto' && !scene.outcome) showOutcome();
   else if (scene.e.kind === 'rientro' && !scene.won) showWin();
   else endScene();
 }
@@ -1178,9 +1294,9 @@ function showWin() {
   show(vid, false);
   cs.classList.remove('caught');
   cs.classList.add('win');
-  const { night, final } = scene.e;
-  setCaption(isJack() ? 'HO VINTO!' : final ? 'Jack ha vinto la partita' : `Jack ha vinto la notte ${night}`);
-  $('cs-sub').textContent = final ? 'Hai vinto la partita!' : `La notte ${night} è tua`;
+  const { night } = scene.e;
+  setCaption(isJack() ? 'HO VINTO!' : `Jack ha vinto la notte ${night}`);
+  $('cs-sub').textContent = `La notte ${night} è tua`;
   show($('cs-sub'), isJack());
   const reduce = matchMedia(REDUCE).matches;
   const enter = reduce ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: 'scale(0.96)' }, { opacity: 1, transform: 'none' }];
@@ -1277,6 +1393,101 @@ function showOutcome() {
   cs.classList.toggle('caught', !!scene.e.success);
   scene.timer = setTimeout(endScene, OUTCOME_MS);
 }
+// ---------- fine partita ----------
+// Ultima scena della coda: video a tutto schermo, prima pagina sbattuta sul tavolo, esito personale,
+// dissolvenza al nero con THE END, poi Gioca ancora / Esci. Clic ed Esc accorciano ogni passo,
+// ma l'esito resta in vista almeno VERDICT_MIN_MS e i pulsanti non si saltano.
+const winSide = () => (S.winner === 'jack' ? 'jack' : 'police');
+function resetStage() {
+  cs.classList.remove('leaving', 'caught', 'drawn', 'win', 'final', 'lost');
+  delete cs.dataset.stage;
+  show($('cs-paper'), false);
+  show($('cs-end'), false);
+}
+function paperImg() {
+  const [file, alt] = PAPER[winSide()], img = $('cs-paper').firstElementChild;
+  img.src = `/assets/giornale/${file}.webp`;
+  img.alt = alt;
+  return img;
+}
+function verdict() {
+  const jack = isJack(), won = jack === (S.winner === 'jack');
+  if (won) return ['HAI VINTO!', jack ? 'Sei scappato' : S.how === 'arresto' ? 'Jack è stato arrestato' : 'Jack non è tornato al covo', true];
+  return ['HAI PERSO', !jack ? 'Jack è scappato' : S.how === 'arresto' ? 'Sei stato catturato' : 'Non sei rientrato al covo', false];
+}
+function advanceFinale() {
+  const st = scene.stage;
+  if (!st) showPaper();
+  else if (st === 'paper') showVerdict();
+  else if (st === 'verdict') { if (performance.now() - scene.verdictAt >= VERDICT_MIN_MS) showEnd(); }
+  else scene.anims?.forEach(a => a.finish()); // fine: tutto subito in vista
+}
+function showPaper() {
+  const sc = scene;
+  clearTimeout(sc.timer);
+  sc.stage = 'paper';
+  vid.pause();
+  vid.removeAttribute('src'); // niente ended/timeupdate tardivi sopra il giornale
+  vid.load();
+  show(vid, false);
+  cs.classList.add('final');
+  cs.dataset.stage = 'paper';
+  setCaption('');
+  show($('cs-sub'), false);
+  const box = $('cs-paper'), reduce = matchMedia(REDUCE).matches;
+  // il giornale arriva dall'alto, un po' più grande e storto, e si posa con un minimo assestamento
+  paperImg().decode().catch(() => {}).then(() => {
+    if (scene !== sc || sc.stage !== 'paper') return;
+    show(box, true); // solo a immagine pronta: niente lampo di un riquadro vuoto
+    box.animate(reduce ? [{ opacity: 0 }, { opacity: 1 }] : [
+      { opacity: 0, transform: 'translateY(-3%) scale(1.1) rotate(-5deg)' },
+      { opacity: 1, transform: 'scale(0.995) rotate(-1.3deg)', offset: 0.7 },
+      { opacity: 1, transform: 'rotate(-1.5deg)' },
+    ], { duration: reduce ? 200 : PAPER_IN_MS, easing: EASE_OUT, fill: 'backwards' });
+  });
+  sc.timer = setTimeout(showVerdict, PAPER_IN_MS + PAPER_MS);
+}
+function showVerdict() {
+  const sc = scene;
+  clearTimeout(sc.timer);
+  sc.stage = 'verdict';
+  sc.verdictAt = performance.now();
+  show($('cs-paper'), true); // anche se il passo del giornale è stato saltato prima che l'immagine fosse pronta
+  cs.dataset.stage = 'verdict';
+  const [title, sub, won] = verdict();
+  cs.classList.toggle('lost', !won);
+  setCaption(title);
+  $('cs-sub').textContent = sub;
+  show($('cs-sub'), true);
+  const reduce = matchMedia(REDUCE).matches;
+  const enter = reduce ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: 'scale(0.96)' }, { opacity: 1, transform: 'none' }];
+  for (const el of [$('cs-caption'), $('cs-sub')]) el.animate(enter, { duration: VERDICT_IN_MS, easing: EASE_OUT });
+  if (won && !reduce && !document.hidden) confetti();
+  sc.timer = setTimeout(showEnd, VERDICT_MS);
+}
+function showEnd() {
+  const sc = scene;
+  clearTimeout(sc.timer);
+  sc.stage = 'end';
+  cs.dataset.stage = 'end';
+  $('end-status').textContent = '';
+  const box = $('cs-end'), acts = box.querySelector('.cs-actions'), k = matchMedia(REDUCE).matches ? 0.2 : 1;
+  acts.inert = true; // invisibili finché non compaiono: niente clic o tab alla cieca
+  show(box, true);
+  sc.anims = [
+    box.animate([{ opacity: 0 }, { opacity: 1 }], { duration: BLACK_MS * k, easing: 'ease', fill: 'backwards' }),
+    box.querySelector('.the-end').animate([{ opacity: 0 }, { opacity: 1 }],
+      { duration: THE_END_MS * k, delay: BLACK_MS * k, easing: 'ease', fill: 'backwards' }),
+    acts.animate(k < 1 ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
+      { duration: ACTIONS_IN_MS, delay: (BLACK_MS + THE_END_MS * 0.6) * k, easing: EASE_OUT, fill: 'backwards' }),
+  ];
+  sc.anims[2].finished.then(() => {
+    if (scene !== sc) return;
+    stopConfetti();
+    acts.inert = false;
+    $('end-again').focus();
+  }, () => {});
+}
 function stopScene() {
   clearTimeout(scene.timer);
   stopConfetti();
@@ -1286,6 +1497,7 @@ function endScene() {
   if (!scene) return;
   stopScene();
   vid.pause();
+  queueFinale(); // dopo l'arresto la fine partita segue senza richiudere
   playNext(); // la successiva senza richiudere
   if (scene) return;
   cs.classList.add('leaving');
@@ -1297,18 +1509,21 @@ function armStall(sc) {
   clearTimeout(sc.timer);
   sc.timer = setTimeout(() => { if (scene === sc) afterVideo(); }, STALL_MS);
 }
-vid.addEventListener('timeupdate', () => { if (scene && !scene.still && !scene.outcome && !scene.won && scene.e.kind !== 'capo') armStall(scene); });
+vid.addEventListener('timeupdate', () => { if (scene && !scene.still && !scene.outcome && !scene.won && !scene.stage && scene.e.kind !== 'capo') armStall(scene); });
 vid.addEventListener('error', () => { if (scene && !scene.still && !scene.won && vid.getAttribute('src')) stillFrame(scene); });
 cs.addEventListener('cancel', e => { e.preventDefault(); afterVideo(); }); // Esc
-cs.addEventListener('click', e => { if (!e.target.closest('.cs-controls')) afterVideo(); });
+cs.addEventListener('click', e => { if (!e.target.closest('.cs-controls, .cs-actions')) afterVideo(); });
 cs.addEventListener('close', () => {
+  // il browser può chiudere il modal al secondo Esc: l'esito della partita resta in vista
+  if (scene?.e.kind === 'finale' && S?.phase === 'GAME_OVER') { cs.showModal(); return; }
   if (scene) stopScene(); // chiuso dal browser
+  socket.emit('busy', false);
   cancelCapo();
-  cs.classList.remove('leaving');
+  resetStage();
   vid.removeAttribute('src');
   vid.load();
   refocus();
-  render(); // il finale di partita aspettava la coda
+  render(); // la fine partita aspettava la coda
   playNext();
 });
 

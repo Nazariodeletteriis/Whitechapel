@@ -3,3 +3,4 @@ data/
 HANDOFF*.md
 .env
 *.log
+graphify-out/

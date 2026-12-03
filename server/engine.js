@@ -26,8 +26,8 @@ function shuffle(arr, rng) {
   return a;
 }
 
-function createGame() {
-  return { phase: 'LOBBY', seats: [], log: [], version: 0, maxPlayers: MAX_PLAYERS };
+function createGame(mode = 'multi') {
+  return { phase: 'LOBBY', mode, seats: [], log: [], version: 0, maxPlayers: MAX_PLAYERS };
 }
 
 const err = msg => ({ ok: false, error: msg });
@@ -44,6 +44,8 @@ const cue = (s, kind, extra = {}) => {
 const seatOf = (s, seatId) => s.seats.find(p => p.id === seatId);
 const jackSeat = s => s.seats.find(p => p.role === 'jack');
 const ownerOf = (s, color) => s.seats.find(p => p.colors && p.colors.includes(color));
+// nei testi i poliziotti si chiamano col nome di chi li gioca, non col colore
+const copName = (s, color) => ownerOf(s, color)?.name || color;
 const policeAt = (s, c) => COLORS.find(k => s.police && s.police[k] === c);
 const movesUsed = s => (s.notebook ? s.notebook.length - 1 : 0);
 const currentColor = s => s.order && s.order[s.turn];
@@ -120,7 +122,7 @@ function startNight(s, rng) {
   const i = s.active.indexOf(s.chief);
   s.order = [...s.active.slice(i), ...s.active.slice(0, i)];
   s.turn = 0;
-  log(s, `Notte ${s.night}. Capo dell'indagine: poliziotto ${s.chief}.`);
+  log(s, `Notte ${s.night}. Capo dell'indagine: ${copName(s, s.chief)}.`);
   cue(s, 'capo', { color: s.chief, night: s.night });
 }
 
@@ -133,7 +135,7 @@ function beginHunt(s) {
 }
 
 function checkJackStuck(s) {
-  if (s.phase === 'HUNT_JACK' && !hasJackMove(jackOptions(s))) endGame(s, 'police', 'Jack non ha più vie di fuga.');
+  if (s.phase === 'HUNT_JACK' && !hasJackMove(jackOptions(s))) endGame(s, 'police', 'Jack non ha più vie di fuga.', 'bloccato');
 }
 
 function startPoliceMove(s) { s.phase = 'HUNT_POLICE_MOVE'; s.turn = 0; s.searched = {}; s.acted = {}; }
@@ -143,10 +145,23 @@ function nextPoliceAction(s) {
   if (s.turn >= s.order.length) { s.phase = 'HUNT_JACK'; s.turn = 0; checkJackStuck(s); }
 }
 
-function endGame(s, winner, reason) {
+function beginGame(s, rng) {
+  s.active = COLORS.filter(c => ownerOf(s, c));
+  Object.assign(s, {
+    night: 1, crimeScenes: [], history: [], police: null,
+    // un Capo per notte tra i colori in gioco; con meno di 4 poliziotti qualcuno torna Capo
+    chiefTiles: [...shuffle(s.active, rng), ...shuffle(s.active, rng), ...shuffle(s.active, rng), ...shuffle(s.active, rng)].slice(0, 4),
+    phase: 'HIDEOUT',
+  });
+  log(s, 'La partita comincia. Jack sceglie il suo covo.');
+}
+
+// how: 'arresto' | 'tempo' | 'bloccato' | 'fuga'
+function endGame(s, winner, reason, how) {
   s.phase = 'GAME_OVER';
   s.winner = winner;
   s.reason = reason;
+  s.how = how;
   log(s, reason);
 }
 
@@ -154,7 +169,7 @@ function nightWon(s) {
   log(s, `Jack è rientrato al covo. La notte ${s.night} va a Jack.`);
   s.history.push({ night: s.night, notebook: s.notebook });
   cue(s, 'rientro', { night: s.night, final: s.night === 4 });
-  if (s.night === 4) { endGame(s, 'jack', 'Jack è sopravvissuto alle quattro notti.'); return; }
+  if (s.night === 4) { endGame(s, 'jack', 'Jack è sopravvissuto alle quattro notti.', 'fuga'); return; }
   s.night++;
   s.phase = 'NIGHT_END';
 }
@@ -184,6 +199,10 @@ function apply(s, cmd, ctx) {
       if (cmd.role === 'jack' && jackSeat(s) && jackSeat(s) !== me) return err('Jack è già stato scelto.');
       me.role = cmd.role;
       if (cmd.role !== 'police') me.colors = [];
+      else if (me.colors.length !== 1) { // la pedina si assegna da sola: il primo colore libero
+        const free = COLORS.find(c => !ownerOf(s, c));
+        me.colors = free ? [free] : [];
+      }
       return OK;
     }
     case 'setPlayers': { // l'host sceglie quanti si gioca, da 3 a 6
@@ -199,7 +218,7 @@ function apply(s, cmd, ctx) {
       if (phase !== 'LOBBY') return err('La partita è già iniziata.');
       if (me.role !== 'police') return err('Prima scegli di essere un poliziotto.');
       if (!COLORS.includes(cmd.color)) return err('Colore sconosciuto.');
-      if (me.colors.includes(cmd.color)) { me.colors = []; return OK; }
+      if (me.colors.includes(cmd.color)) return OK;
       const taken = ownerOf(s, cmd.color);
       if (taken) return err(`Il poliziotto ${cmd.color} è già di ${taken.name}.`);
       me.colors = [cmd.color]; // una pedina a testa: i colori non scelti diventano pattuglie false
@@ -214,14 +233,18 @@ function apply(s, cmd, ctx) {
       if (s.seats.some(p => !p.role)) return err('Tutti devono scegliere un ruolo.');
       if (s.seats.length !== s.maxPlayers) return err(`Servono ${s.maxPlayers} giocatori al tavolo: ora siete ${s.seats.length}.`);
       if (cops.some(p => p.colors.length !== 1)) return err('Ogni poliziotto deve scegliere la sua pedina.');
-      s.active = COLORS.filter(c => ownerOf(s, c));
-      Object.assign(s, {
-        night: 1, crimeScenes: [], history: [], police: null,
-        // un Capo per notte tra i colori in gioco; con meno di 4 poliziotti qualcuno torna Capo
-        chiefTiles: [...shuffle(s.active, rng), ...shuffle(s.active, rng), ...shuffle(s.active, rng), ...shuffle(s.active, rng)].slice(0, 4),
-        phase: 'HIDEOUT',
-      });
-      log(s, 'La partita comincia. Jack sceglie il suo covo.');
+      beginGame(s, rng);
+      return OK;
+    }
+    case 'rematch': { // stessa stanza, partita nuova: chi è uscito perde il posto
+      if (phase !== 'GAME_OVER') return err('La partita non è finita.');
+      if (me !== s.seats[0]) return err('Solo chi ha creato la stanza fa ripartire la partita.');
+      const seats = s.seats.filter(p => p === me || p.bot || p.connected);
+      const keep = { mode: s.mode, maxPlayers: s.maxPlayers, version: s.version, eventSeq: s.eventSeq };
+      for (const k of Object.keys(s)) delete s[k];
+      Object.assign(s, keep, { phase: 'LOBBY', seats, log: [], events: [] });
+      if (seats.length === s.maxPlayers) beginGame(s, rng);
+      else log(s, 'Nuova partita: si aspettano i giocatori mancanti.');
       return OK;
     }
     case 'hideout': {
@@ -302,7 +325,7 @@ function apply(s, cmd, ctx) {
         const p = s.patrols.find(t => t.pos === cmd.pos && !t.revealed);
         if (!p) return err('Nessuna pattuglia coperta lì.');
         p.revealed = true;
-        log(s, `Jack scopre la pattuglia in ${cmd.pos}: ${p.token.startsWith('falso') ? 'falsa' : 'vera (' + p.token + ')'}.`);
+        log(s, `Jack scopre la pattuglia in ${cmd.pos}: ${p.token.startsWith('falso') ? 'falsa' : 'vera (' + copName(s, p.token) + ')'}.`);
       }
       s.phase = 'CRIME';
       return OK;
@@ -345,7 +368,7 @@ function apply(s, cmd, ctx) {
       log(s, cmd.mode === 'foot' ? 'Jack si muove.' : cmd.mode === 'carriage' ? 'Jack prende la carrozza.' : 'Jack accende la lanterna e attraversa un isolato.');
       if (cmd.mode !== 'foot') cue(s, cmd.mode === 'carriage' ? 'carrozza' : 'lanterna');
       if (cmd.mode === 'foot' && s.jackPos === s.hideout) { nightWon(s); return OK; }
-      if (movesUsed(s) >= MAX_MOVES) { endGame(s, 'police', 'Jack non è rientrato al covo in tempo.'); return OK; }
+      if (movesUsed(s) >= MAX_MOVES) { endGame(s, 'police', 'Jack non è rientrato al covo in tempo.', 'tempo'); return OK; }
       startPoliceMove(s);
       return OK;
     }
@@ -381,11 +404,11 @@ function apply(s, cmd, ctx) {
       const hit = s.notebook.includes(cmd.num);
       if (hit) {
         s.clues.push(cmd.num);
-        log(s, `Poliziotto ${c} cerca in ${cmd.num}: INDIZIO!`);
+        log(s, `${copName(s, c)} cerca in ${cmd.num}: INDIZIO!`);
         cue(s, 'indizio', { num: cmd.num, color: c });
         nextPoliceAction(s);
       } else {
-        log(s, `Poliziotto ${c} cerca in ${cmd.num}: niente.`);
+        log(s, `${copName(s, c)} cerca in ${cmd.num}: niente.`);
         const left = [...G.crossSees.get(s.police[c])].filter(n => !done.includes(n) && !s.clues.includes(n));
         if (!left.length) nextPoliceAction(s);
       }
@@ -398,8 +421,8 @@ function apply(s, cmd, ctx) {
       if (!G.crossSees.get(s.police[c]).has(cmd.num)) return err('Puoi arrestare solo sui numeri della tua strada.');
       const caught = s.jackPos === cmd.num;
       cue(s, 'arresto', { num: cmd.num, color: c, success: caught });
-      if (caught) { endGame(s, 'police', `Il poliziotto ${c} ha arrestato Jack in ${cmd.num}!`); return OK; }
-      log(s, `Poliziotto ${c} tenta l'arresto in ${cmd.num}: a vuoto.`);
+      if (caught) { endGame(s, 'police', `${copName(s, c)} ha arrestato Jack in ${cmd.num}!`, 'arresto'); return OK; }
+      log(s, `${copName(s, c)} tenta l'arresto in ${cmd.num}: a vuoto.`);
       nextPoliceAction(s);
       return OK;
     }
@@ -432,7 +455,7 @@ function join(s, cmd, ctx) {
   if (s.seats.length >= (s.maxPlayers || MAX_PLAYERS)) return err(`Il tavolo è pieno (${s.maxPlayers || MAX_PLAYERS} giocatori).`);
   const name = String(cmd.name || '').trim().slice(0, 20);
   if (!name) return err('Scegli un nome.');
-  s.seats.push({ id: ctx.seatId, name, role: null, colors: [] });
+  s.seats.push({ id: ctx.seatId, name, role: null, colors: [], ...(ctx.bot ? { bot: true } : {}) });
   return OK;
 }
 
@@ -447,7 +470,8 @@ function view(s, seatId) {
     phase: s.phase,
     version: s.version,
     me: me ? { id: me.id, name: me.name, role: me.role, colors: me.colors } : null,
-    seats: s.seats.map(p => ({ id: p.id, name: p.name, role: p.role, colors: p.colors, connected: !!p.connected })),
+    mode: s.mode || 'multi',
+    seats: s.seats.map(p => ({ id: p.id, name: p.name, role: p.role, colors: p.colors, connected: !!p.connected, bot: !!p.bot })),
     host: s.seats[0] && s.seats[0].id,
     maxPlayers: s.maxPlayers || MAX_PLAYERS, minPlayers: MIN_PLAYERS,
     log: s.log.slice(-60).map(l => l.text),
@@ -467,7 +491,7 @@ function view(s, seatId) {
     patrolSlots: s.phase === 'PATROL_PLACE' ? patrolSlots(s) : null,
     active: s.active,
     searched: s.searched || {}, acted: s.acted || {},
-    winner: s.winner || null, reason: s.reason || null,
+    winner: s.winner || null, reason: s.reason || null, how: s.how || null,
   });
   if (isJack || seeAll) {
     Object.assign(v, { hideout: s.hideout, jackPos: s.jackPos, notebook: s.notebook, history: s.history });
@@ -511,6 +535,7 @@ function legal(s, me) {
       };
     } break;
     case 'NIGHT_END': L.nextNight = true; break;
+    case 'GAME_OVER': if (me === s.seats[0]) L.rematch = true; break;
   }
   return L;
 }

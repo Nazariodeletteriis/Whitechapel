@@ -153,7 +153,7 @@ test('una pedina a testa; i colori non scelti diventano pattuglie false', () => 
   assert.equal(go('J', { type: 'pickColor', color: 'blu' }).ok, false, 'Jack non sceglie pedine');
   assert.ok(go('A', { type: 'pickColor', color: 'rosso' }).ok);
   assert.equal(go('B', { type: 'pickColor', color: 'rosso' }).ok, false, 'colore già preso');
-  assert.equal(go('J', { type: 'start' }).ok, false, 'B non ha ancora scelto');
+  assert.deepEqual(s.seats.find(p => p.id === 'B').colors, ['giallo'], 'scegliere polizia assegna il primo colore libero');
   assert.ok(go('B', { type: 'pickColor', color: 'verde' }).ok);
   assert.ok(go('J', { type: 'start' }).ok);
   const A = s.seats.find(p => p.id === 'A'), B = s.seats.find(p => p.id === 'B');

@@ -20,24 +20,83 @@
 
   <!-- Ingresso -->
   <section id="screen-entry" class="screen sheet-screen" hidden>
-    <div class="sheet">
-      <h1>Whitechapel</h1>
-      <p class="lede">Londra, 1888. Uno di voi è Jack. Gli altri danno la caccia nella nebbia.</p>
-      <form id="form-create" class="stack" novalidate>
-        <label for="in-name">Il tuo nome</label>
-        <input id="in-name" name="name" maxlength="20" autocomplete="nickname" required>
-        <p id="err-name" class="field-error" role="alert"></p>
-        <button class="btn primary" type="submit">Crea stanza</button>
-      </form>
-      <form id="form-join" class="stack join" novalidate>
-        <label for="in-code">Codice della stanza</label>
-        <div class="row">
-          <input id="in-code" name="code" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
-          <button class="btn" type="submit">Entra con codice</button>
+    <!-- Ingresso a passi: nome, modalità, ruolo e giocatori. Da un invito solo il nome. -->
+    <dialog id="entry" class="entry" aria-labelledby="entry-title">
+      <div id="step-name" class="step">
+        <h1 id="entry-title">Whitechapel</h1>
+        <p class="lede">Londra, 1888. Uno di voi è Jack. Gli altri gli danno la caccia nella nebbia.</p>
+        <p id="invite-note" class="invite-note" hidden>Ti aspettano nella stanza <strong id="invite-code" class="code"></strong>.</p>
+        <form id="form-name" class="stack" novalidate>
+          <label for="in-name">Il tuo nome</label>
+          <input id="in-name" name="name" maxlength="20" autocomplete="nickname" required aria-describedby="err-name">
+          <p id="err-name" class="field-error" role="alert"></p>
+          <button id="name-go" class="btn primary" type="submit">Avanti</button>
+        </form>
+        <button id="to-new" class="btn ghost" type="button" hidden>Crea invece una stanza nuova</button>
+        <details id="by-code" class="by-code">
+          <summary>Hai un codice stanza?</summary>
+          <form id="form-join" class="stack" novalidate>
+            <label for="in-code">Codice della stanza</label>
+            <div class="row">
+              <input id="in-code" name="code" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" required aria-describedby="err-code">
+              <button class="btn" type="submit">Entra</button>
+            </div>
+            <p id="err-code" class="field-error" role="alert"></p>
+          </form>
+        </details>
+        <button class="btn ghost rules-open entry-rules" type="button" aria-haspopup="dialog">Regolamento</button>
+      </div>
+
+      <div id="step-mode" class="step" hidden>
+        <div class="step-head">
+          <button class="btn ghost back" type="button" data-back="name">Indietro</button>
+          <span class="step-count">Passo 2 di 3</span>
         </div>
-        <p id="err-code" class="field-error" role="alert"></p>
+        <h2 id="mode-title">Come vuoi giocare?</h2>
+        <div class="mode-cards" role="group" aria-labelledby="mode-title">
+          <button class="mode-card" type="button" data-mode="solo" aria-pressed="false">
+            <img src="/assets/modalita/singleplayer.webp" alt="" width="720" height="1280" decoding="async">
+            <span class="sr">Giocatore singolo:</span>
+            <span class="mode-card-d">Tu contro il computer</span>
+          </button>
+          <button class="mode-card" type="button" data-mode="multi" aria-pressed="false">
+            <img src="/assets/modalita/multiplayer.webp" alt="" width="720" height="1280" decoding="async">
+            <span class="sr">Multigiocatore:</span>
+            <span class="mode-card-d">Con gli amici, via link</span>
+          </button>
+        </div>
+      </div>
+
+      <form id="step-setup" class="step" novalidate hidden>
+        <div class="step-head">
+          <button class="btn ghost back" type="button" data-back="mode">Indietro</button>
+          <span class="step-count">Passo 3 di 3</span>
+        </div>
+        <fieldset class="role-pick">
+          <legend><h2>Chi sei stanotte?</h2></legend>
+          <label class="role-card">
+            <input type="radio" name="role" value="jack" checked>
+            <img src="/assets/token/jack.webp" alt="" width="64" height="64">
+            <span>Jack lo Squartatore</span>
+            <small>Colpisci e torna al covo</small>
+          </label>
+          <label class="role-card">
+            <input type="radio" name="role" value="police">
+            <img src="/assets/token/poliziotto-blu.webp" alt="" width="64" height="64">
+            <span>Poliziotto</span>
+            <small>Trova Jack e arrestalo</small>
+          </label>
+        </fieldset>
+        <div class="players-n">
+          <label for="in-n">Giocatori al tavolo: <output id="n-out" for="in-n">4</output></label>
+          <input id="in-n" type="range" min="3" max="6" step="1" value="4" list="players-ticks" aria-describedby="setup-why">
+          <div class="ticks" aria-hidden="true"><span>3</span><span>4</span><span>5</span><span>6</span></div>
+          <p id="setup-why" class="hint"></p>
+        </div>
+        <p id="err-setup" class="field-error" role="alert"></p>
+        <button id="setup-go" class="btn primary" type="submit">Inizia la partita</button>
       </form>
-    </div>
+    </dialog>
   </section>
 
   <!-- Sala d'attesa -->
@@ -45,6 +104,13 @@
     <div class="sheet wide">
       <h1>Sala d'attesa</h1>
       <p class="lede">Stanza <strong id="lobby-code" class="code"></strong>.</p>
+      <div class="invite">
+        <label for="invite-link">Manda questo link agli altri giocatori</label>
+        <div class="row">
+          <input id="invite-link" readonly>
+          <button id="btn-copy" class="btn" type="button">Copia il link</button>
+        </div>
+      </div>
       <div class="players-n">
         <div id="players-host" class="stack" hidden>
           <label for="in-players">Giocatori: <output id="players-out" for="in-players"></output></label>
@@ -56,20 +122,12 @@
         <p id="players-guest" class="players-guest" hidden></p>
         <p id="players-why" class="hint"></p>
       </div>
-      <div class="invite">
-        <label for="invite-link">Link d'invito</label>
-        <div class="row">
-          <input id="invite-link" readonly>
-          <button id="btn-copy" class="btn" type="button">Copia</button>
-        </div>
-      </div>
       <ol id="seats" class="seats"></ol>
       <fieldset class="roles">
         <legend>Il tuo ruolo</legend>
         <button id="role-jack" class="btn role" type="button" aria-pressed="false">Jack lo Squartatore</button>
         <button id="role-police" class="btn role" type="button" aria-pressed="false">Polizia</button>
       </fieldset>
-      <button id="pick-open" class="btn" type="button" hidden>Cambia pedina</button>
       <button id="btn-start" class="btn primary" type="button">Avvia la partita</button>
       <p id="start-hint" class="hint"></p>
       <button id="exit-lobby" class="btn ghost" type="button">Esci dalla stanza</button>
@@ -203,18 +261,7 @@
     <p id="final-hideout"></p>
     <ol id="final-path" class="history"></ol>
     <div class="row">
-      <button id="final-close" class="btn" type="button">Guarda la plancia</button>
-      <button id="final-new" class="btn primary" type="button">Nuova partita</button>
-    </div>
-  </dialog>
-
-  <dialog id="pick-dlg" class="pick-dlg" aria-labelledby="pick-title" aria-describedby="pick-hint">
-    <h2 id="pick-title">La tua pedina</h2>
-    <p id="pick-hint" class="hint">Scegli la tua pedina: muoverai solo quella. I colori che nessuno sceglie diventano pattuglie false.</p>
-    <div id="pick-grid" class="pick-grid"></div>
-    <p id="pick-status" class="field-error" role="alert"></p>
-    <div class="row">
-      <button id="pick-done" class="btn primary" type="button">Fatto</button>
+      <button id="final-close" class="btn" type="button">Chiudi</button>
     </div>
   </dialog>
 
@@ -231,6 +278,8 @@
 
   <dialog id="cutscene" class="cutscene" aria-labelledby="cs-caption">
     <video id="cs-video" playsinline preload="auto" aria-hidden="true"></video>
+    <!-- fine partita: prima pagina del giornale sotto l'esito personale -->
+    <div id="cs-paper" class="cs-paper" hidden><img alt="" width="1100" height="1650"></div>
     <canvas id="cs-confetti" class="cs-confetti" aria-hidden="true"></canvas>
     <div id="cs-token" class="cs-token" hidden><img alt="" width="160" height="160"></div>
     <p id="cs-caption" class="cs-caption" aria-live="polite"></p>
@@ -238,6 +287,17 @@
     <div class="cs-controls">
       <button id="cs-audio" class="btn" type="button" aria-pressed="true"><span class="ico" aria-hidden="true">🔊</span> <span class="lbl sr">Audio</span></button>
       <button id="cs-skip" class="btn primary skip-btn" type="button" autofocus>Salta <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1.5 3.2 7.6 8l-6.1 4.8zM8.4 3.2 14.5 8l-6.1 4.8z"/></svg></button>
+    </div>
+    <div id="cs-end" class="cs-end" hidden>
+      <p class="the-end" lang="en">The End</p>
+      <div class="cs-actions">
+        <div class="row">
+          <button id="end-again" class="btn primary" type="button">Gioca ancora</button>
+          <button id="end-exit" class="btn" type="button">Esci</button>
+        </div>
+        <p id="end-status" class="end-status" role="status"></p>
+        <button id="end-path" class="link-btn" type="button" aria-haspopup="dialog">Il percorso di Jack</button>
+      </div>
     </div>
   </dialog>
 
